@@ -6524,6 +6524,75 @@ def handle_post(handler, parsed) -> bool:
                     "manifest": json.loads(artifacts["MANIFEST.json"]),
                     "missing_from_seed_write": missing,
                 })
+            if action == "export":
+                # Hand the interview to the placement half. Answers keep the
+                # engine's own keys ("T1" / "<god>/G1") so roster_install can
+                # replay them without a second mapping that drifts from
+                # interview.yaml; skipped + open unknowns travel with the
+                # answers so "never asked" can never read as "answered with a
+                # default".
+                from api.interview_engine import export_answers
+                install_name = str(body.get("install_name") or "pantheon-client")
+                payload = export_answers(eng, install_name=install_name)
+                out_dir = (_Path.home() / ".hermes" / "cache" / "scratch" / "client-kit"
+                           / _time.strftime("%Y%m%d-%H%M%S"))
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_path = out_dir / "answers.json"
+                out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                                    encoding="utf-8")
+                return j(handler, {
+                    "ok": True,
+                    "path": str(out_path),
+                    "answered": len(payload["answers"]),
+                    "skipped": len(payload["skipped"]),
+                    "unknowns": len(payload["unknowns"]),
+                    "unanswered_required": payload["unanswered_required"],
+                    "progress": payload["progress"],
+                })
+            if action == "apply":
+                # The joint: interview answers -> roster_install -> live install.
+                # Dry run by default, and writing also requires confirm:true, so a
+                # stray click cannot overwrite an existing client's profiles.
+                import importlib.util as _ilu
+                from api.config import REPO_ROOT as _WEBUI_ROOT
+                kit_path = _WEBUI_ROOT.parent / "client-kit" / "roster_install.py"
+                if not kit_path.exists():
+                    return bad(handler, f"client kit not found at {kit_path}", 500)
+                _kit_spec = _ilu.spec_from_file_location("_client_kit_roster_install", kit_path)
+                kit = _ilu.module_from_spec(_kit_spec)
+                _kit_spec.loader.exec_module(kit)
+                dry_run = body.get("dry_run", True)
+                if not isinstance(dry_run, bool):
+                    dry_run = str(dry_run).lower() not in {"0", "false", "no", "off"}
+                if not dry_run and not body.get("confirm"):
+                    return bad(handler, "apply requires confirm:true when dry_run is false")
+                root = _Path(str(body.get("root") or _Path.home())).expanduser().resolve()
+                manifest = kit.load_manifest()
+                artifacts = kit.render_roster(manifest, dict(eng.answers))
+                problems = kit.check_pack(manifest) + kit.check_no_secrets(artifacts)
+                # preserve_memory: these profiles were rendered from the client's
+                # own answers, so blanking MEMORY.md would erase the very seed
+                # the interview exists to produce. An empty interview keeps the
+                # old (blanking) behaviour.
+                result = kit.install_roster(
+                    root, manifest, artifacts,
+                    dry_run=dry_run,
+                    force=bool(body.get("force", False)),
+                    scrub=bool(body.get("scrub", True)),
+                    preserve_memory=bool(eng.answers) and bool(body.get("preserve_memory", True)),
+                )
+                return j(handler, {
+                    "ok": not problems,
+                    "dry_run": result["dry_run"],
+                    "root": result["root"],
+                    "written": result["written"],
+                    "kept": result["kept"],
+                    "removed": result["removed"],
+                    "problems": problems,
+                    "answers": len(eng.answers),
+                    "missing_from_seed_write": verify_render(artifacts, eng.spec),
+                    "progress": eng.state()["progress"],
+                })
             return bad(handler, f"Unknown client-kit action: {action}", 404)
         except SpecError as e:
             return bad(handler, str(e))

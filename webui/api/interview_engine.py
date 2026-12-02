@@ -1203,6 +1203,35 @@ creates and wires the rest.
 """
 
 
+def export_answers(engine: InterviewEngine, *, install_name: str = "pantheon-client",
+                   generated: str | None = None) -> dict:
+    """The interview as a replayable payload for the placement half.
+
+    ``answers`` keeps the engine's own keys (``"T1"`` / ``"<god>/G1"``) because
+    ``client-kit/roster_install.render_roster`` feeds them straight back into
+    ``InterviewEngine.answer`` — a translated shape would be a second mapping
+    that drifts from the spec. Skipped questions and open unknowns travel with
+    the answers so the installer can never mistake "not asked" for "answered
+    with a default".
+    """
+    state = engine.state()
+    return {
+        "schema_version": "0.1",
+        "generated": generated or _today(),
+        "install_name": install_name,
+        "spec_version": engine.spec.version,
+        "roster_version": engine.roster.version,
+        "conductor": engine.roster.conductor,
+        "gods": engine.roster.names(),
+        "answers": dict(engine.answers),
+        "skipped": dict(engine.skipped),
+        "unknowns": [u.public() for u in engine.unknowns()],
+        "unanswered_required": engine.missing_required(),
+        "defaults_applied": engine.defaults_applied(),
+        "progress": state["progress"],
+    }
+
+
 def render_artifacts(engine: InterviewEngine, spec: KitSpec | None = None,
                      roster: Roster | None = None, install_name: str = "pantheon-client",
                      generated: str | None = None) -> dict[str, str]:

@@ -343,7 +343,7 @@ def check_no_secrets(artifacts: dict[str, str]) -> list[str]:
 
 def install_roster(root: pathlib.Path, manifest: dict, artifacts: dict[str, str],
                    *, dry_run: bool = False, force: bool = False,
-                   scrub: bool = True) -> dict:
+                   scrub: bool = True, preserve_memory: bool = False) -> dict:
     """Write the tree under ``root`` and scrub the created profiles."""
     root = pathlib.Path(root).expanduser().resolve()
     plan = plan_placements(manifest, artifacts)
@@ -366,7 +366,8 @@ def install_roster(root: pathlib.Path, manifest: dict, artifacts: dict[str, str]
     if scrub:
         for god in manifest["gods"]:
             profile = _resolve_within(root, manifest["layout"]["profile_dir"].format(god=god))
-            removed.extend(scrub_profile(profile, dry_run=dry_run))
+            removed.extend(scrub_profile(profile, dry_run=dry_run,
+                                         preserve_memory=preserve_memory))
         removed.extend(scrub_shared_memory(_resolve_within(root, ".hermes/memories"), dry_run=dry_run))
 
     return {
@@ -380,8 +381,15 @@ def install_roster(root: pathlib.Path, manifest: dict, artifacts: dict[str, str]
 
 # ── scrub ──────────────────────────────────────────────────────────────────
 
-def scrub_profile(profile_dir: pathlib.Path, *, dry_run: bool = False) -> list[str]:
-    """Delete runtime history from one profile. Returns what was (or would be) removed."""
+def scrub_profile(profile_dir: pathlib.Path, *, dry_run: bool = False,
+                  preserve_memory: bool = False) -> list[str]:
+    """Delete runtime history from one profile. Returns what was (or would be) removed.
+
+    ``preserve_memory`` keeps the profile's MEMORY.md / USER.md. The blanking
+    exists because a shipped roster inherits the *operator's* memory; when the
+    tree was rendered from a client's own interview answers there is nothing of
+    the operator's to remove, and blanking would delete the client's seed.
+    """
     removed: list[str] = []
     if not profile_dir.exists():
         return removed
@@ -399,6 +407,8 @@ def scrub_profile(profile_dir: pathlib.Path, *, dry_run: bool = False) -> list[s
             if not dry_run:
                 shutil.rmtree(path, ignore_errors=True)
     # Blanks, not deletions: Hermes expects the files to exist.
+    if preserve_memory:
+        return removed
     for name in ("MEMORY.md", "USER.md"):
         path = profile_dir / name
         if path.exists():
@@ -531,6 +541,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true", help="overwrite existing files")
     parser.add_argument("--no-scrub", action="store_true", help="skip the memory scrub (operator only)")
+    parser.add_argument("--preserve-memory", action="store_true",
+                        help="keep MEMORY.md/USER.md: the tree was rendered from the "
+                             "client's own interview answers, so blanking it would delete the seed")
     parser.add_argument("--sanitize", default=None,
                         help="sanitize an existing profiles/ dir (extract inline icons)")
     parser.add_argument("--bootstrap", action="store_true",
@@ -596,7 +609,8 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = install_roster(pathlib.Path(args.root), manifest, artifacts,
                              dry_run=args.dry_run, force=args.force,
-                             scrub=not args.no_scrub)
+                             scrub=not args.no_scrub,
+                             preserve_memory=args.preserve_memory)
     if args.json:
         print(json.dumps(summary, indent=2))
     else:
