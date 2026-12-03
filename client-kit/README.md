@@ -13,7 +13,8 @@ Roster locked 2026-11-15: option B minus `{apollo, marvin, mercer, hephaestus}`.
 |---|---|
 | `manifest.yaml` | **The pack's source of truth.** Per-god identity, routing, normalised domains, the known limits, and the placement layout. A maintainer edits this file, not the code. |
 | `roster_install.py` | The installer: render → place → scrub. Also the pack's self-audit (`--check`) and the live-profile repair tool (`--sanitize`). |
-| `connect_accounts.py` | **The Composio onboarding step.** A token-gated page where the client creates their own Composio account, pastes their own `ak_` project key, and connects Gmail / Calendar / Drive. Installed as `composio-connect.service` by installer Phase 4 whenever no key is present. |
+| `connect_accounts.py` | **The Composio onboarding step.** A token-gated page where the client either connects apps with an operator-provisioned key, or creates their own Composio account and pastes their own `ak_` project key. Then connects Gmail / Calendar / Drive. Installed as `composio-connect.service` by installer Phase 4. |
+| `provision_composio_project.py` | **Operator-side.** Creates one dedicated Composio project per client from the organization key and prints that client's `ak_…` key. The org key never leaves operator infrastructure; only the project key reaches a client box. |
 | `interview_engine.py` *(Phase 4)* | Will be copied in here so the pack is self-contained; today the installer reads it from `webui/api/` plus `plans/pantheon-client-kit/{interview,roster}.yaml`. |
 
 ## Usage

@@ -30,14 +30,48 @@ LINK http://<tailnet-ip>:8790/?t=<token>
 
 Prints again any time with `python3 client-kit/connect_accounts.py --print-link`.
 
-On that page the client:
+### Whose Composio project is it?
 
-1. creates their own free Composio account at composio.dev (no card),
-2. copies the **project** key (`ak_…`) from their project's Settings → API Keys,
-3. pastes it — the page validates it against Composio, writes only
-   `composio-bridge/.env` (0600), restarts the bridge and waits for
-   `composio:true`,
-4. clicks **Connect** per app and approves their own Google account.
+**One project per client, owned by the client's install — never the operator's
+shared project.** Composio's projects scope API keys, connected accounts, auth
+configs and webhooks, so this is also Composio's own recommendation for client
+isolation. Concretely:
+
+- the operator holds an **organization** key (`x-org-api-key`, dashboard →
+  Settings → Organization) and uses it only to create projects;
+- each client gets a dedicated project (`travel-gem`, `acme-dental`, …) and one
+  `ak_…` project key;
+- **only that project key ever lands on the client box** (0600, in
+  `composio-bridge/.env`). The org key never leaves operator infrastructure.
+
+Provision the project from an operator machine:
+
+```bash
+export COMPOSIO_ORG_API_KEY=...            # operator box only
+python3 client-kit/provision_composio_project.py --name travel-gem --dry-run
+python3 client-kit/provision_composio_project.py --name travel-gem
+#   → {"project_id": "proj_…", "name": "travel-gem", "api_key": "ak_…"}
+```
+
+Then hand the key to the install (`COMPOSIO_API_KEY=ak_… bash
+install/install-pantheon.sh --client …`) or write it straight into the client's
+bridge env with `--write-env <path>` and restart the bridge.
+
+Two things this does **not** buy: the client still owns the Google consent (only
+they can approve Gmail/Calendar), and the project still lives inside the
+operator's organization — when a client wants full ownership, they create their
+own Composio account and paste that project key on the same Connect Accounts
+page. Nothing else changes.
+
+### On the Connect Accounts page the client either
+
+**A — has a key already** (operator provisioned it): the page opens straight on
+the app list; they just click Connect per app and approve their own account.
+
+**B — has no key**: they create their own free account at composio.dev, copy the
+`ak_…` project key from Settings → API Keys and paste it. The page validates it
+against Composio, writes only `composio-bridge/.env` (0600), restarts the bridge
+and waits for `composio:true`.
 
 What the page guarantees, and must keep:
 
