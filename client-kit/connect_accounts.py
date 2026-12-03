@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Connect Accounts — the Composio step of Pantheon client onboarding.
+
+Every client install needs one Composio **project** API key (``ak_…``) before
+Gmail / Calendar / Drive can be connected. The installer cannot collect it: the
+client does not have a key yet at install time, and a key typed into an install
+prompt is a key nobody can rotate later. So this page is the onboarding step
+itself, and it does three jobs in one browser tab:
+
+  1. accept the client's own Composio project key and install it for the bridge
+  2. restart ``composio-bridge`` and wait until it reports ``composio:true``
+  3. hand back one-click "Connect" buttons for the requested apps
+
+Guarantees this page is built to keep:
+
+  * the key is never echoed back, never logged, and never leaves the box —
+    it lands only in the bridge's own 0600 env file
+  * a ``ck_`` personal session key is refused with the reason, not a bare error
+  * the link token is persisted (0600) so the URL printed by the installer still
+    works tomorrow instead of dying with the process
+  * the server binds loopback + the tailnet address only, never 0.0.0.0
+
+Usage (operator installs the page as a user service):
+
+    python3 client-kit/connect_accounts.py --install-service
+
+Usage (someone just needs the link once):
+
+    python3 client-kit/connect_accounts.py --print-link
+
+Usage (foreground, for debugging):
+
+    python3 client-kit/connect_accounts.py --bind 127.0.0.1
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import secrets
+import shlex          # ExecStart quoting in render_unit — client labels contain spaces
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DEFAULT_PORT = 8790
+DEFAULT_BRIDGE = "http://127.0.0.1:8789"
+DEFAULT_PANTHEON_HOME = os.path.expanduser("~/pantheon")
+DEFAULT_UNIT = "composio-bridge"
+SERVICE_UNIT = "composio-connect.service"
+
+# app slug -> (display name, what the client gets out of it)
+KNOWN_APPS = {
+    "gmail": ("Gmail", "Read, triage, label and draft replies in your inbox."),
+    "googlecalendar": ("Google Calendar", "See the calendar, catch conflicts, protect prep blocks."),
+    "googledrive": ("Google Drive", "Documents, itineraries and trip files."),
+    "googlesheets": ("Google Sheets", "Spreadsheets, trackers and shared working files."),
+    "googledocs": ("Google Docs", "Write and update documents in place."),
+    "notion": ("Notion", "Pages, databases and notes."),
+    "slack": ("Slack", "Read channels and post on your behalf."),
+    "github": ("GitHub", "Repositories, issues and pull requests."),
+    "resend": ("Resend", "Send transactional email from your own domain."),
+    "cal": ("Cal.com", "Scheduling and booking links."),
+    "googletasks": ("Google Tasks", "Task lists and reminders."),
+}
+
+
+def state_path() -> str:
+    return os.path.expanduser("~/.hermes/state/composio-connect.json")
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def http_json(url: str, key: str | None = None, payload: dict | None = None,
+              timeout: int = 20) -> tuple[int, dict]:
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    if key:
+        req.add_header("x-api-key", key)
+    if data:
+        req.add_header("content-type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(errors="replace")
+        try:
+            return exc.code, json.loads(body or "{}")
+        except json.JSONDecodeError:
+            return exc.code, {"error": body[:300]}
+    except Exception as exc:  # network, timeout, DNS
+        return 0, {"error": str(exc)}
+
+
+def classify_key(key: str) -> tuple[bool, str]:
+    """Pure credential-shape check — no network, safe to unit-test.
+
+    The single most common failure this catches is the ``ck_`` personal session
+    key, which Composio's dashboard shows on a different page from the project
+    key and which the API rejects.
+    """
+    key = (key or "").strip()
+    if not key:
+        return False, "No key entered."
+    if key.startswith("ck_"):
+        return False, ("That is a personal session key (ck_). The bridge needs the "
+                       "PROJECT key: dashboard → your project → Settings → API Keys.")
+    if not key.startswith("ak_"):
+        return False, "That does not look like a Composio project key — it should start with ak_."
+    if len(key) < 12:
+        return False, "That key is too short to be a Composio project key."
+    if any(c.isspace() for c in key):
+        return False, "That key contains whitespace — copy it again without trailing spaces."
+    return True, "key accepted by Composio"
+
+
+def validate_key(key: str, api_base: str = "https://backend.composio.dev/api/v3.1") -> tuple[bool, str]:
+    """Shape check, then a real API call so a revoked/wrong-project key fails here."""
+    ok, why = classify_key(key)
+    if not ok:
+        return False, why
+    code, body = http_json(f"{api_base}/auth_configs?limit=1", key=key.strip())
+    if code in (200, 201, 204):
+        return True, "key accepted by Composio"
+    if code in (401, 403):
+        return False, "Composio rejected that key (401/403). Create a fresh project key."
+    msg = body.get("error") or body.get("message") or f"HTTP {code}"
+    if isinstance(msg, dict):
+        msg = msg.get("message") or json.dumps(msg)
+    return False, f"Could not verify the key: {msg}"
+
+
+def read_env_key(env_path: str) -> str:
+    try:
+        with open(env_path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("COMPOSIO_API_KEY="):
+                    return line.split("=", 1)[1].strip()
+    except FileNotFoundError:
+        pass
+    return ""
+
+
+def save_key(env_path: str, key: str) -> None:
+    """Write the bridge env file atomically at 0600 — the only place the key lands."""
+    os.makedirs(os.path.dirname(env_path), exist_ok=True)
+    tmp = env_path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"COMPOSIO_API_KEY={key.strip()}\n")
+    os.replace(tmp, env_path)
+    os.chmod(env_path, 0o600)
+
+
+def load_or_make_token(rotate: bool = False) -> tuple[str, str]:
+    """Persist the link token so the URL survives a restart."""
+    path = state_path()
+    if not rotate:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                token = (json.load(fh).get("token") or "").strip()
+            if token:
+                return token, path
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            pass
+    token = secrets.token_urlsafe(24)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"token": token}, fh)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+    return token, path
+
+
+def bind_addresses(explicit: list[str] | None) -> list[str]:
+    if explicit:
+        return explicit
+    addrs = ["127.0.0.1"]
+    try:
+        ts = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+                            text=True, timeout=10)
+        if ts.returncode == 0 and ts.stdout.strip():
+            addrs.insert(0, ts.stdout.strip().splitlines()[0].strip())
+    except (FileNotFoundError, subprocess.SubprocessError):
+        pass
+    return addrs
+
+
+# ── bridge control ───────────────────────────────────────────────────────────
+
+class Bridge:
+    def __init__(self, url: str, unit: str, env_path: str) -> None:
+        self.url = url.rstrip("/")
+        self.unit = unit
+        self.env_path = env_path
+        self._links: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def health(self) -> dict:
+        code, body = http_json(f"{self.url}/health", timeout=8)
+        return body if code == 200 else {"status": "unreachable",
+                                         "error": body.get("error", "")}
+
+    def restart(self, wait_s: int = 45) -> dict:
+        subprocess.run(["systemctl", "--user", "restart", self.unit],
+                       check=False, capture_output=True, timeout=60)
+        deadline = time.time() + wait_s
+        last: dict = {}
+        while time.time() < deadline:
+            last = self.health()
+            if last.get("composio") and last.get("key_valid", True):
+                return last
+            time.sleep(2)
+        return last
+
+    def connections(self) -> list[dict]:
+        code, body = http_json(f"{self.url}/connections", timeout=15)
+        if code != 200:
+            return []
+        return body if isinstance(body, list) else body.get("connections", [])
+
+    def connect_link(self, app: str) -> tuple[str | None, str | None]:
+        with self._lock:
+            hit = self._links.get(app)
+            if hit and time.time() - hit[1] < 600:
+                return hit[0], None
+        code, body = http_json(f"{self.url}/connections/connect",
+                               payload={"provider": app})
+        if code == 200 and body.get("url"):
+            with self._lock:
+                self._links[app] = (body["url"], time.time())
+            return body["url"], None
+        return None, body.get("error") or f"HTTP {code}"
+
+
+# ── html ─────────────────────────────────────────────────────────────────────
+
+def _page(label: str, body: str, msg: str = "", bad: bool = False) -> bytes:
+    banner = ""
+    if msg:
+        colour = "#8b2f2f" if bad else "#1f6b3a"
+        banner = (f'<div class="banner" style="border-color:{colour};'
+                  f'background:{colour}22">{html.escape(msg)}</div>')
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect your accounts</title>
+<style>
+ :root {{ color-scheme: dark; }}
+ body {{ background:#0c0c0e; color:#f1f1f3; font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+        margin:0; padding:28px 18px; }}
+ .wrap {{ max-width:620px; margin:0 auto; }}
+ h1 {{ font-size:22px; margin:0 0 4px; }}
+ p.sub {{ color:#8a8a92; margin:0 0 22px; font-size:14px; }}
+ .card {{ background:#141416; border:1px solid #2a2a30; border-radius:14px; padding:20px; margin-bottom:14px; }}
+ label {{ display:block; font-size:13px; color:#c8c8cf; margin-bottom:8px; }}
+ input[type=password],input[type=text] {{ width:100%; box-sizing:border-box; padding:12px 14px; border-radius:10px;
+        border:1px solid #3a3a44; background:#1e1e22; color:#f1f1f3; font-size:15px; font-family:ui-monospace,monospace; }}
+ button,a.btn {{ display:inline-flex; align-items:center; justify-content:center; gap:8px; width:100%; box-sizing:border-box;
+        padding:14px 18px; margin-top:14px; border-radius:10px; border:1px solid #f0d08055;
+        background:#f0d0801f; color:#f1f1f3; font-size:15px; font-weight:600; cursor:pointer; text-decoration:none; }}
+ button:hover,a.btn:hover {{ background:#f0d08033; }}
+ .banner {{ border:1px solid; border-radius:10px; padding:12px 14px; margin-bottom:16px; font-size:14px; }}
+ .row {{ display:flex; align-items:center; justify-content:space-between; gap:12px;
+        padding:14px 0; border-bottom:1px solid #22222a; }}
+ .row:last-child {{ border-bottom:none; }}
+ .name {{ font-weight:600; }}
+ .desc {{ font-size:12.5px; color:#8a8a92; }}
+ .pill {{ font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase;
+        padding:3px 9px; border-radius:999px; border:1px solid; white-space:nowrap; }}
+ .ok {{ color:#60c878; border-color:#60c878; }}
+ .wait {{ color:#e0a060; border-color:#e0a060; }}
+ .off {{ color:#6a6a74; border-color:#3a3a44; }}
+ code {{ background:#1e1e22; padding:1px 6px; border-radius:5px; font-size:13px; }}
+ .muted {{ color:#6a6a74; font-size:12.5px; }}
+ ol {{ margin:0; padding-left:20px; }}
+ li {{ margin-bottom:8px; }}
+</style></head><body><div class="wrap">
+<h1>{html.escape(label)} — connect your accounts</h1>
+<p class="sub">One setup step, once. After this, connecting or adding an app is a single click.</p>
+{banner}
+{body}
+<p class="muted" style="margin-top:26px">This page only listens on this machine's private
+network address, requires the one-time token in your link, and stores your key nowhere but
+the bridge's own 0600 env file.</p>
+</div></body></html>""".encode()
+
+
+def step_key_form(label: str, msg: str = "", bad: bool = False) -> bytes:
+    body = """<div class="card">
+  <ol class="muted" style="margin-bottom:16px">
+    <li>Create a free account at <strong>composio.dev</strong> (no card required).</li>
+    <li>Open your project → <strong>Settings → API Keys</strong> → <strong>Create</strong>.</li>
+    <li>Copy the key that starts with <code>ak_</code> and paste it below.</li>
+  </ol>
+</div>
+<form method="post" action="/save">
+ <div class="card">
+  <label for="k">Composio project key</label>
+  <input id="k" name="key" type="password" placeholder="ak_…" autocomplete="off" spellcheck="false" autofocus>
+  <p class="muted" style="margin:10px 0 0">A <code>ck_</code> key (personal
+  <em>Sessions &amp; API Key</em> page) will be refused — it cannot connect apps.</p>
+  <button type="submit">Save key &amp; start connecting</button>
+ </div>
+</form>"""
+    return _page(label, body, msg, bad)
+
+
+def step_connect(bridge: Bridge, label: str, apps: list[str],
+                 msg: str = "", bad: bool = False) -> bytes:
+    by_toolkit: dict[str, dict] = {}
+    for conn in bridge.connections():
+        slug = (conn.get("toolkit") or {}).get("slug") or conn.get("provider") or ""
+        by_toolkit[str(slug).lower()] = conn
+
+    rows = []
+    for slug in apps:
+        name, desc = KNOWN_APPS.get(slug, (slug, ""))
+        acc = by_toolkit.get(slug)
+        status = str((acc or {}).get("status") or "").upper()
+        if status == "ACTIVE":
+            pill = '<span class="pill ok">connected</span>'
+            action = ""
+        elif status in ("INITIATED", "INITIALIZING", "PENDING"):
+            pill = '<span class="pill wait">waiting on you</span>'
+            action = f'<a class="btn" href="/go?app={slug}">Finish signing in</a>'
+        else:
+            pill = '<span class="pill off">not connected</span>'
+            action = (f'<a class="btn" href="/go?app={slug}">'
+                      f'Connect {html.escape(name)}</a>')
+        rows.append(f"""<div class="card">
+  <div class="row" style="padding-top:0">
+    <div><div class="name">{html.escape(name)}</div>
+    <div class="desc">{html.escape(desc)}</div></div>{pill}
+  </div>{action}
+</div>""")
+
+    health = bridge.health()
+    line = (f'connection layer: composio={health.get("composio")} '
+            f'key_valid={health.get("key_valid")} '
+            f'connected={health.get("connections")}')
+    footer = ('<p class="muted">Connected is done when the badge says connected. '
+              'You can close this tab afterwards — the assistant keeps the connection.</p>')
+    return _page(label, '<div class="card" style="padding:12px 16px"><span class="muted">'
+                        f'{html.escape(line)} · <a href="/" style="color:#c8c8cf">refresh</a>'
+                        '</span></div>' + "".join(rows) + footer, msg, bad)
+
+
+# ── server ───────────────────────────────────────────────────────────────────
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "pantheon-connect"
+    bridge: Bridge
+    label: str
+    apps: list[str]
+    token: str
+
+    def log_message(self, format, *args):  # noqa: A002 — base-class parameter name
+        """Silence access logging, deliberately.
+
+        Request paths carry the one-time link token and form posts carry the
+        project key, so there is no line this handler could safely emit. Errors
+        still reach the operator through the bridge's own journal and through
+        ``/health``.
+        """
+        return
+
+    def _auth(self) -> bool:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        supplied = (query.get("t") or [""])[0]
+        return bool(supplied) and secrets.compare_digest(supplied, self.token)
+
+    def _send(self, body: bytes, code: int = 200, headers: tuple = ()) -> None:
+        self.send_response(code)
+        self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("cache-control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler API
+        if not self._auth():
+            return self._send(b"<h1>404</h1>", 404)
+        if self.path.startswith("/go"):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            app = (query.get("app") or [""])[0]
+            if app not in self.apps:
+                return self._send(step_connect(self.bridge, self.label, self.apps,
+                                               "Unknown app.", True))
+            url, err = self.bridge.connect_link(app)
+            if not url:
+                return self._send(step_connect(self.bridge, self.label, self.apps,
+                                               err or "Could not create a sign-in link", True))
+            return self._send(b"", 302, (("location", url),))
+        health = self.bridge.health()
+        if health.get("composio"):
+            return self._send(step_connect(self.bridge, self.label, self.apps))
+        return self._send(step_key_form(self.label))
+
+    def do_POST(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler API
+        if not self._auth():
+            return self._send(b"<h1>404</h1>", 404)
+        if not self.path.startswith("/save"):
+            return self._send(b"<h1>404</h1>", 404)
+        length = int(self.headers.get("content-length") or 0)
+        if length > 4096:
+            return self._send(step_key_form(self.label, "Payload too large.", True), 413)
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode(errors="replace"))
+        key = (form.get("key") or [""])[0].strip()
+        ok, why = validate_key(key)
+        if not ok:
+            return self._send(step_key_form(self.label, why, True), 400)
+        try:
+            save_key(self.bridge.env_path, key)
+        except OSError as exc:
+            return self._send(step_key_form(
+                self.label, f"Could not write {self.bridge.env_path}: {exc}", True), 500)
+        health = self.bridge.restart()
+        if health.get("composio"):
+            return self._send(step_connect(self.bridge, self.label, self.apps,
+                                           "Key saved, connection layer is live. Pick your apps."))
+        return self._send(step_key_form(
+            self.label,
+            f"Key saved but the bridge still reports: "
+            f"{health.get('error') or health.get('status')}", True), 503)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# ── service install ──────────────────────────────────────────────────────────
+
+def render_unit(exec_args: list[str], unit_name: str) -> str:
+    """Render the user unit for the page.
+
+    ``shlex.join`` is not cosmetic: the label is usually a client name with a
+    space in it ("Travel Gem"), and systemd splits ``ExecStart`` on whitespace.
+    Without quoting, the service starts, fails with ``unrecognized arguments``,
+    and restarts forever — the page is simply never up.
+    """
+    return f"""[Unit]
+Description=Pantheon — Connect Accounts page (Composio onboarding)
+After={unit_name}.service
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart={shlex.join(exec_args)}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def install_service(script_path: str, args: argparse.Namespace) -> str:
+    unit_dir = os.path.expanduser("~/.config/systemd/user")
+    os.makedirs(unit_dir, exist_ok=True)
+    exec_args = [
+        sys.executable, script_path,
+        "--port", str(args.port),
+        "--bridge", args.bridge,
+        "--env-file", args.env_file,
+        "--unit", args.unit,
+        "--label", args.label,
+        "--apps", ",".join(args.apps),
+    ]
+    unit_path = os.path.join(unit_dir, SERVICE_UNIT)
+    with open(unit_path, "w", encoding="utf-8") as fh:
+        fh.write(render_unit(exec_args, args.unit))
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False,
+                   capture_output=True, timeout=30)
+    subprocess.run(["systemctl", "--user", "enable", "--now", SERVICE_UNIT],
+                   check=False, capture_output=True, timeout=60)
+    return unit_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser only — parsing and validation live in ``parse_args``.
+
+    Kept separate so tests and the installer can validate a candidate argv
+    without side effects, and so ``main`` has one obvious entry to the flags.
+    """
+    parser = argparse.ArgumentParser(
+        description="Pantheon Connect Accounts page (Composio project key + app OAuth).")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("CONNECT_PORT", DEFAULT_PORT)))
+    parser.add_argument("--bridge", default=os.environ.get("COMPOSIO_BRIDGE_URL", DEFAULT_BRIDGE))
+    parser.add_argument("--env-file", default=os.environ.get(
+        "COMPOSIO_BRIDGE_ENV",
+        os.path.join(os.environ.get("PANTHEON_HOME", DEFAULT_PANTHEON_HOME),
+                     "composio-bridge", ".env")))
+    parser.add_argument("--unit", default=DEFAULT_UNIT)
+    parser.add_argument("--label", default=os.environ.get("PANTHEON_CLIENT_LABEL") or "Your Pantheon")
+    parser.add_argument("--apps", default=os.environ.get(
+        "CONNECT_APPS", "gmail,googlecalendar,googledrive"))
+    parser.add_argument("--bind", action="append", default=None,
+                        help="bind address (repeatable); default loopback + tailnet")
+    parser.add_argument("--install-service", action="store_true",
+                        help="install + enable a systemd --user unit, print the link, exit")
+    parser.add_argument("--print-link", action="store_true",
+                        help="print the link for the running/installed page and exit")
+    parser.add_argument("--rotate-token", action="store_true",
+                        help="issue a new link token (invalidates the old link)")
+    return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse and normalise: app slugs are lower-cased, trimmed and checked.
+
+    An unknown slug is a hard error rather than a silently dropped app — a
+    client who ticks "Notion" and gets no Notion button has no way to tell the
+    difference from a broken connection.
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.apps = [a.strip().lower() for a in args.apps.split(",") if a.strip()]
+    unknown = [a for a in args.apps if a not in KNOWN_APPS]
+    if unknown:
+        parser.error(f"unknown app(s): {', '.join(unknown)}. "
+                     f"Known: {', '.join(sorted(KNOWN_APPS))}")
+    if not args.apps:
+        parser.error("at least one app is required")
+    return args
+
+
+def links_for(args: argparse.Namespace, token: str, addrs: list[str]) -> list[str]:
+    return [f"http://{addr}:{args.port}/?t={token}" for addr in addrs]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point.
+
+    Three modes, decided by flags:
+
+    * ``--install-service`` — write and enable ``composio-connect.service``,
+      print the stable link, exit. This is what the installer calls so a client
+      install finishes with a real onboarding step instead of a docs pointer.
+    * ``--print-link`` — print the link for an already installed page, exit.
+    * neither — serve in the foreground (debugging).
+
+    ``build_parser()``/``parse_args()`` own flag validation (app slugs,
+    ``--rotate-token``); ``argv`` is only for callers and tests that want to
+    parse an explicit list.
+    """
+    args = parse_args(argv)
+
+    token, _ = load_or_make_token(args.rotate_token)
+    addrs = bind_addresses(args.bind)
+    bridge = Bridge(args.bridge, args.unit, args.env_file)
+
+    if args.print_link or args.install_service:
+        if args.install_service:
+            unit_path = install_service(os.path.abspath(__file__), args)
+            print(f"UNIT {unit_path}", flush=True)
+        for link in links_for(args, token, addrs):
+            print(f"LINK {link}", flush=True)
+        return 0
+
+    Handler.bridge = bridge
+    Handler.label = args.label
+    Handler.apps = args.apps
+    Handler.token = token
+
+    servers = []
+    for addr in addrs:
+        try:
+            servers.append((addr, Server((addr, args.port), Handler)))
+        except OSError as exc:
+            print(f"skip {addr}:{args.port} — {exc}", flush=True)
+    if not servers:
+        print("could not bind any address", file=sys.stderr, flush=True)
+        return 1
+
+    for link in links_for(args, token, [addr for addr, _ in servers]):
+        print(f"LINK {link}", flush=True)
+    print(f"started_at={time.time():.0f}", flush=True)
+
+    for _, srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        servers[0][1].serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

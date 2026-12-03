@@ -10,6 +10,51 @@ Everything here is about **one** credential: a Composio **project API key**.
 
 ---
 
+## 0. Client installs: the Connect Accounts page is the onboarding step
+
+A client never has a Composio account at install time, and a key typed into an
+install prompt is a key nobody can rotate afterwards. So the install does not
+end at `composio:false` with a docs pointer — it installs a small page the
+client drives themselves:
+
+```
+client-kit/connect_accounts.py --install-service
+```
+
+That writes and enables `composio-connect.service` (a systemd **user** unit) and
+prints one link:
+
+```
+LINK http://<tailnet-ip>:8790/?t=<token>
+```
+
+Prints again any time with `python3 client-kit/connect_accounts.py --print-link`.
+
+On that page the client:
+
+1. creates their own free Composio account at composio.dev (no card),
+2. copies the **project** key (`ak_…`) from their project's Settings → API Keys,
+3. pastes it — the page validates it against Composio, writes only
+   `composio-bridge/.env` (0600), restarts the bridge and waits for
+   `composio:true`,
+4. clicks **Connect** per app and approves their own Google account.
+
+What the page guarantees, and must keep:
+
+| Guarantee | Why it matters |
+| --- | --- |
+| A `ck_` key is refused **with the reason** | The dashboard shows `ck_` on a different page; it is the #1 "connections never worked" cause |
+| The key lands only in `composio-bridge/.env` (0600) | One place to rotate, never in a transcript, log or UI |
+| The link token is persisted (0600) | The URL the installer printed still works tomorrow; `--rotate-token` revokes it |
+| Binds loopback + tailnet only | Never `0.0.0.0`; the token gates every route |
+
+**The account must belong to the client.** Do not install an operator's project
+key, and do not reuse another client's key: the OAuth grants sit in whichever
+Composio project holds the key, so a borrowed key means a borrowed identity the
+client can never rotate or revoke.
+
+---
+
 ## 1. What you need: a project API key (`ak_…`)
 
 1. Sign in at https://dashboard.composio.dev (free tier is fine).
@@ -145,9 +190,16 @@ use — so connecting one just works once the config exists.
 ## 6. Notes for the installer / Enterprise
 
 - `install/install-pantheon.sh` Phase 4 prompts for the **project key** and
-  writes it to `composio-bridge/.env`. `--enterprise` and
-  `--skip-composio-prompt` skip the prompt; the bridge still starts and reports
-  `composio:false` until a key exists.
+  writes it to `composio-bridge/.env`. `--enterprise`, `--skip-composio-prompt`
+  and a blank answer all leave `project_key` empty.
+- **When no key is present, Phase 4 also installs the Connect Accounts page**
+  (`client-kit/connect_accounts.py --install-service` → `composio-connect.service`)
+  and logs its link. That is the intended client path: the client supplies their
+  own key on their own machine, and nothing ends at a docs pointer. Set
+  `PANTHEON_CLIENT_LABEL="<Client Name>"` to brand the page.
+- Re-print the link later with `python3 client-kit/connect_accounts.py --print-link`;
+  revoke a leaked link with `--rotate-token` then
+  `systemctl --user restart composio-connect`.
 - The old `COMPOSIO_CONSUMER_KEY` (+ `COMPOSIO_AUTH_TOKEN`) pair is no longer
   used by this flow. `COMPOSIO_CONSUMER_KEY` is still read as a *fallback* name
   for the project key, but only when it holds an `ak_…` value.

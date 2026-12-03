@@ -13,6 +13,7 @@ Roster locked 2026-11-15: option B minus `{apollo, marvin, mercer, hephaestus}`.
 |---|---|
 | `manifest.yaml` | **The pack's source of truth.** Per-god identity, routing, normalised domains, the known limits, and the placement layout. A maintainer edits this file, not the code. |
 | `roster_install.py` | The installer: render → place → scrub. Also the pack's self-audit (`--check`) and the live-profile repair tool (`--sanitize`). |
+| `connect_accounts.py` | **The Composio onboarding step.** A token-gated page where the client creates their own Composio account, pastes their own `ak_` project key, and connects Gmail / Calendar / Drive. Installed as `composio-connect.service` by installer Phase 4 whenever no key is present. |
 | `interview_engine.py` *(Phase 4)* | Will be copied in here so the pack is self-contained; today the installer reads it from `webui/api/` plus `plans/pantheon-client-kit/{interview,roster}.yaml`. |
 
 ## Usage
@@ -30,6 +31,10 @@ python3 client-kit/roster_install.py --root /home/client --answers answers.json
 # As part of the whole install
 bash install/install-pantheon.sh --client --client-root /home/client
 bash install/install-pantheon.sh --client --client-dry-run --phase 8b   # rehearsal
+
+# The account-connection step, on its own (installed for you when no key exists)
+python3 client-kit/connect_accounts.py --install-service --label "Travel Gem"
+python3 client-kit/connect_accounts.py --print-link      # re-print the client's link
 ```
 
 `--root` defaults to `$HOME`; the installer refuses to write outside it (every path

@@ -289,6 +289,29 @@ phase_4_composio() {
     systemctl --user daemon-reload
     systemctl --user enable --now composio-bridge.service
 
+    # The client does not have a Composio key at install time, and a key typed
+    # into an install prompt is one nobody can rotate later. So when no key is
+    # present, make the next step real instead of printing a docs pointer:
+    # install the Connect Accounts page as a user service and log its link.
+    # This is the step that was missing for the first client install — the
+    # bridge came up composio:false and "connect Gmail + Calendar" never
+    # happened. The page lets the client create their own Composio account,
+    # paste their own project key, and connect their own apps.
+    if [[ -z "$project_key" && -f "$PANTHEON_HOME/client-kit/connect_accounts.py" ]]; then
+        local connect_out connect_link
+        connect_out=$(PANTHEON_CLIENT_LABEL="${PANTHEON_CLIENT_LABEL:-Your Pantheon}" \
+            python3 "$PANTHEON_HOME/client-kit/connect_accounts.py" --install-service 2>&1 || true)
+        connect_link=$(printf '%s\n' "$connect_out" | awk '/^LINK /{print $2; exit}')
+        if [[ -n "$connect_link" ]]; then
+            ok "Connect Accounts page installed (Composio onboarding step)"
+            log "  $connect_link"
+            log "  the client opens that link on the tailnet to add their own Composio"
+            log "  project key and connect Gmail / Calendar / Drive"
+        else
+            warn "could not start the Connect Accounts page: $connect_out"
+        fi
+    fi
+
     # Wait for health (max 30s)
     local i=0
     while (( i < 30 )); do

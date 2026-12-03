@@ -40,6 +40,12 @@ COMPOSIO_BRIDGE_URL = os.environ.get("COMPOSIO_BRIDGE_URL", "http://127.0.0.1:87
 def _composio_status():
     """Report Composio bridge state without ever exposing the key.
 
+    The bridge is the source of truth, not this process's environment. On a
+    client install the project key lives only in ``composio-bridge/.env``, so an
+    env-var check here would report ``not_configured`` for a perfectly live
+    bridge — the exact false negative that made "connections never worked" look
+    like a UI problem.
+
     Returns a small dict the UI can render directly:
 
         {"configured": bool, "status": str, "note": str, ...}
@@ -47,49 +53,56 @@ def _composio_status():
     where ``status`` is one of ``not_configured``, ``active``, ``key_invalid``
     or ``bridge_unreachable``.
     """
-    key = (
-        os.environ.get("COMPOSIO_API_KEY")
-        or os.environ.get("COMPOSIO_PROJECT_KEY")
-        or ""
-    ).strip()
-    status = {
-        "configured": bool(key),
-        "status": "not_configured",
-        "note": "Set COMPOSIO_API_KEY (an ak_ project key) to enable",
-    }
-    if not key:
-        return status
+    status = {"configured": False, "status": "bridge_unreachable", "note": ""}
 
     try:
         with urllib.request.urlopen(f"{COMPOSIO_BRIDGE_URL}/health", timeout=4) as resp:
             health = json.load(resp)
-        status["bridge"] = True
-        status["key_valid"] = bool(health.get("key_valid"))
-        status["connections"] = int(health.get("connections") or 0)
-        if health.get("composio"):
-            status["status"] = "active"
-            status["note"] = f"{status['connections']} connection(s)"
-        else:
-            status["status"] = "key_invalid"
-            status["note"] = health.get("error") or "bridge reports no Composio session"
     except Exception as exc:  # noqa: BLE001 — a status endpoint must never raise
         status["bridge"] = False
-        status["status"] = "bridge_unreachable"
         status["note"] = (
             f"Composio bridge not reachable on {COMPOSIO_BRIDGE_URL} "
             f"({exc.__class__.__name__}). Start it with: "
             "systemctl --user start composio-bridge"
         )
+        return status
+
+    status["bridge"] = True
+    status["configured"] = bool(health.get("configured"))
+    status["key_valid"] = bool(health.get("key_valid"))
+    status["connections"] = int(health.get("connections") or 0)
+
+    if health.get("composio"):
+        status["status"] = "active"
+        status["note"] = f"{status['connections']} connection(s)"
+    elif not status["configured"]:
+        status["status"] = "not_configured"
+        status["note"] = (
+            health.get("error")
+            or "No Composio project key yet. Open the Connect Accounts page "
+               "(composio-connect.service) to add one."
+        )
+    else:
+        status["status"] = "key_invalid"
+        status["note"] = health.get("error") or "bridge reports no Composio session"
     return status
 
 
 def _google_status():
-    """Check Google/Gmail integration state."""
+    """Google identity state, without naming any account.
+
+    Google accounts are connected through Composio, so this entry only says
+    which services are available and where their state lives. It must never
+    carry a hard-coded address: an install ships to a client, and an operator's
+    mailbox in the UI is both wrong and a credential-hygiene leak.
+    """
     return {
-        "account": "pantheon.theoforge@gmail.com",
-        "status": "pending_user_setup",
-        "services": ["gmail", "drive", "sheets", "calendar"],
-        "note": "Account creation requires manual Google signup completion",
+        "status": "managed_by_composio",
+        "services": ["gmail", "googlecalendar", "googledrive"],
+        "note": (
+            "Each Google account is connected by its owner through Composio; "
+            "see the Composio entry for the live state."
+        ),
     }
 
 
