@@ -293,12 +293,18 @@ def test_env_ships_no_secrets_and_carries_the_client_ids(built):
     assert "DISCORD_REQUIRE_MENTION=false" in env      # free-response lane default
 
 
-def test_config_leaves_model_unset_for_the_onboarding_probe(built):
+def test_config_pins_the_client_default_model_and_ships_no_operator_plugin(built):
     spec, _roster, engine = built
     cfg = yaml.safe_load(ie.render_artifacts(engine, spec)["gods/hermes/config.yaml"])
-    assert cfg["model"]["default"] is None
-    assert cfg["model"]["provider"] is None
-    assert "pantheon-background-ops" in cfg["plugins"]["enabled"]
+    # DeepSeek v4.1 on the client's own key is the product default (Konan, 2026-12-02):
+    # a client install must be able to think out of the box. What it must NOT ship is
+    # an operator plugin or a relative skill path that only exists on the operator box.
+    assert cfg["model"]["default"] == "deepseek-v4.1-flash"
+    assert cfg["model"]["provider"] == "custom:opencode-go"
+    assert cfg["providers"]["opencode-go"]["api"] == "https://opencode.ai/zen/go/v1"
+    assert cfg["providers"]["opencode-go"]["api_key"] == ""
+    assert "pantheon-background-ops" not in ((cfg.get("plugins") or {}).get("enabled") or [])
+    assert "external_dirs" not in (cfg.get("skills") or {})
 
 
 def test_client_readme_states_the_roster_cut_limits(built):

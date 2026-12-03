@@ -139,11 +139,19 @@ def test_the_manifest_is_actually_authoritative(manifest):
     ), sorted(plan.values())
 
 
-def test_config_ships_without_a_model_or_credentials(manifest, rendered):
+def test_config_ships_the_client_default_model_and_no_credentials(manifest, rendered):
+    """A client install must think out of the box (DeepSeek v4.1, 2026-12-02) while
+    shipping no secret and no operator-only plugin."""
     cfg = yaml.safe_load(rendered["gods/hermes/config.yaml"])
-    assert cfg["model"]["default"] is None
-    assert cfg["model"]["provider"] is None
-    assert "pantheon-background-ops" in cfg["plugins"]["enabled"]
+    assert cfg["model"]["default"] == "deepseek-v4.1-flash"
+    assert cfg["model"]["provider"] == "custom:opencode-go"
+    # the key is resolved from the profile's .env, never templated into config.yaml
+    assert cfg["providers"]["opencode-go"]["api_key"] == ""
+    assert "pantheon-background-ops" not in ((cfg.get("plugins") or {}).get("enabled") or [])
+    assert "external_dirs" not in (cfg.get("skills") or {})
+    # no *assignment* — a comment may explain why it is absent, an assignment is the bug
+    assert not any(line.strip().startswith("HERMES_HOME=")
+                   for line in rendered["gods/hermes/.env"].splitlines())
 
 
 # ── placement and the traversal guard ──────────────────────────────────────

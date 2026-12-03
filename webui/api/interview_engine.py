@@ -1080,7 +1080,9 @@ TELEGRAM_ALLOWED_USERS={",".join(tg_ids)}
 TELEGRAM_GROUP_ALLOWED_CHATS=
 TELEGRAM_GROUP_ALLOWED_USERS=
 
-HERMES_HOME={install_name}/profiles/{god}
+# HERMES_HOME is launch-only: the runtime sets it per profile. Emitting it here
+# wrote a relative path that never existed on the client's box ('pantheon-client/...'),
+# which dotenv then refuses at every start. A2A is the honest per-god identity.
 A2A_AGENT_NAME={god}
 """
 
@@ -1095,11 +1097,21 @@ def _config_yaml(god: str, entry: GodEntry, eng: InterviewEngine, install_name: 
     safety = entry.safety.get("hard_boundaries") or []
     safety_line = f"    hard_boundaries: [{', '.join(safety)}]" if safety else "    {}"
     return f"""# {display} — profile config for this install.
-# model/provider are left unset on purpose: the onboarding wizard probes what this
-# machine actually has (see the interview's `not_asked` list) and fills them.
+# The default model is the product default for a client install (DeepSeek v4.1 on the
+# client's OWN opencode-go key). It is a starting point the client can change, not a
+# copy of the operator's routing: no operator provider, endpoint or key is referenced.
 model:
-  default: null      # set by onboarding — do not copy another install's model
-  provider: null
+  default: deepseek-v4.1-flash
+  provider: custom:opencode-go
+providers:
+  opencode-go:
+    name: OpenCode Go
+    api: https://opencode.ai/zen/go/v1
+    api_key: ""        # resolved from OPENCODE_GO_API_KEY in this profile's .env
+    default_model: deepseek-v4.1-flash
+    models:
+    - deepseek-v4.1-flash
+    - deepseek-v4-pro
 toolsets:
 - hermes-cli
 - web
@@ -1110,12 +1122,6 @@ toolsets:
 agent:
   max_turns: 90
   quiet_mode: true
-plugins:
-  enabled:
-  - pantheon-background-ops
-skills:
-  external_dirs:
-  - {install_root(install_name)}/god-packages/shared-skills
 god:
   name: {god}
   display_name: {display}
