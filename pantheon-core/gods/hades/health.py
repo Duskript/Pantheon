@@ -28,6 +28,7 @@ from .paths import (
     INDEX_DESCRIPTION,
     KNOWN_CODEXES,
     SESSIONS_DIR_NAME,
+    STALE_SKIP_CODEXES,
     STALE_THRESHOLD_DAYS,
 )
 
@@ -226,8 +227,11 @@ def run_health_checks() -> Dict[str, Any]:
             "note": "Vector comparison removed in P4a; comparison no longer meaningful",
         }
 
-        # Find stale files
-        stale = find_stale_files(codex_dir)
-        health["stale_candidates"].extend(stale)
+        # Find stale files. Bulk corpora (see paths.STALE_SKIP_CODEXES) are
+        # excluded: they are reference data, not curatable knowledge, and their
+        # file counts drown the triage list for the codexes that matter.
+        if codex_name not in STALE_SKIP_CODEXES:
+            stale = find_stale_files(codex_dir)
+            health["stale_candidates"].extend(stale)
 
     return health

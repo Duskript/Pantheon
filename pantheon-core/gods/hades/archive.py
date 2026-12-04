@@ -37,6 +37,7 @@ from .paths import (
     GRAPH_DB,
     KNOWN_CODEXES,
     SESSIONS_DIR_NAME,
+    STALE_SKIP_CODEXES,
     STALE_THRESHOLD_DAYS,
     SYSTEM_CODEXES,
 )
@@ -68,7 +69,11 @@ def run_archive() -> Dict[str, Any]:
 
     for codex_name in KNOWN_CODEXES:
         codex_dir = ATHENAEUM_ROOT / codex_name
-        if not codex_dir.is_dir() or codex_name in SYSTEM_CODEXES:
+        if not codex_dir.is_dir():
+            continue
+        if codex_name in SYSTEM_CODEXES or codex_name in STALE_SKIP_CODEXES:
+            # System codexes and bulk reference corpora are never archive
+            # candidates (paths.SYSTEM_CODEXES / paths.STALE_SKIP_CODEXES).
             continue
 
         for f in codex_dir.rglob("*"):

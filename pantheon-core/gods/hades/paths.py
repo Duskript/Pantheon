@@ -43,13 +43,60 @@ INDEX_DESCRIPTION: str = (
 # Files older than this (in days) are archive candidates if not linked in the graph
 STALE_THRESHOLD_DAYS: int = 90
 
-# Codex exclusion list — system codices we don't auto-archive or auto-distill
+# Codex exclusion list — system codices we don't auto-archive
 SYSTEM_CODEXES: set[str] = {"Codex-Pantheon"}
 
-KNOWN_CODEXES: list[str] = [
+# Canonical codex set. This list used to be the ONLY thing health/distill/
+# archive swept, so every codex created after it was written was silently
+# invisible to the nightly run — 42 `Codex-*` directories existed on disk
+# while the report showed 7 (Codex-Apollo: 538 files / 37 undistilled
+# sessions, Codex-God-thoth: 1372 files, Codex-User: 147 files all ignored).
+# Discovery below replaces the hardcoded list; `_EXPLICIT_CODEXES` is kept as
+# a floor so staging runs and fresh checkouts still resolve.
+_EXPLICIT_CODEXES: list[str] = [
     "Codex-Forge", "Codex-Pantheon", "Codex-Infrastructure",
     "Codex-SKC", "Codex-Fiction", "Codex-Asclepius", "Codex-General",
 ]
+
+# Aggregation output, not a source corpus — re-scannning it would re-distill
+# already-distilled content and flood the stale-candidate list.
+_SKIP_CODEX_DIRS: set[str] = {"Codex-Distilled"}
+
+
+def _discover_codexes() -> list[str]:
+    """Every `Codex-*` directory under ATHENAEUM_ROOT, plus the explicit floor."""
+    discovered: list[str] = []
+    try:
+        entries = sorted(ATHENAEUM_ROOT.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        entries = []
+    for entry in entries:
+        if not entry.name.startswith("Codex-") or not entry.is_dir():
+            continue
+        if entry.name in _SKIP_CODEX_DIRS:
+            continue
+        discovered.append(entry.name)
+    for name in _EXPLICIT_CODEXES:
+        if name not in discovered:
+            discovered.append(name)
+    return discovered
+
+
+KNOWN_CODEXES: list[str] = _discover_codexes()
+
+# Bulk corpora that must never dominate the stale-candidate triage list.
+# These stay in health/distill (they are real codexes with real sessions), but
+# their files are reference data rather than curatable knowledge — 8,359
+# Codex-Tax-US files alone were 47% of a 12,054-entry stale list, which makes
+# the list useless for deciding what to archive. Override without a code edit:
+#   HADES_STALE_SKIP_CODEXES="Codex-Tax-US,Codex-Other"
+STALE_SKIP_CODEXES: set[str] = {
+    name.strip()
+    for name in os.environ.get(
+        "HADES_STALE_SKIP_CODEXES", "Codex-Tax-US"
+    ).split(",")
+    if name.strip()
+}
 
 EMBEDDABLE_EXTS: set[str] = {".md", ".txt", ".json", ".yaml", ".yml"}
 DISTILLED_DIR_NAME: str = "distilled"
