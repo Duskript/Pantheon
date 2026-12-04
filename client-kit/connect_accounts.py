@@ -198,6 +198,36 @@ def bind_addresses(explicit: list[str] | None) -> list[str]:
 
 # ── bridge control ───────────────────────────────────────────────────────────
 
+_HOSTED_404_MARKERS = ("This page could not be found", "page could not be found")
+
+
+def hosted_link_dead(url: str, timeout: float = 8.0) -> tuple[bool, str]:
+    """Is Composio's hosted connect page actually serving this link?
+
+    Composio mints links happily even when its hosted page is broken: every
+    ``/link/<token>`` URL then renders their Next.js 404 (``x-matched-path:
+    /link/[token]``, body "This page could not be found"). Redirecting a client
+    into that dead end makes it look like *our* wiring is wrong, so probe first
+    and say the honest thing instead. A network failure from this box is not
+    proof of breakage -- in that case let the redirect through.
+    """
+    try:
+        request = urllib.request.Request(
+            url, headers={"user-agent": "pantheon-connect/1"})
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            status = resp.status
+            body = resp.read(400_000).decode(errors="replace")
+    except urllib.error.HTTPError as exc:
+        return True, f"HTTP {exc.code}"
+    except Exception:            # DNS/TLS/timeout — can't judge, don't block
+        return False, ""
+    if status == 404 or status >= 500:
+        return True, f"HTTP {status}"
+    if any(marker in body for marker in _HOSTED_404_MARKERS):
+        return True, "Composio's hosted page rendered 404"
+    return False, ""
+
+
 class Bridge:
     def __init__(self, url: str, unit: str, env_path: str) -> None:
         self.url = url.rstrip("/")
@@ -237,9 +267,22 @@ class Bridge:
         code, body = http_json(f"{self.url}/connections/connect",
                                payload={"provider": app})
         if code == 200 and body.get("url"):
+            url = body["url"]
+            # Composio will happily mint a link while its own hosted page is
+            # broken (observed 2026-12-04: every /link/<token> rendered their
+            # Next.js 404, for our projects and the client's alike). Handing
+            # that URL to a client makes the failure look like our wiring, so
+            # verify it resolves before redirecting. The error text below is
+            # client-facing and deliberately blames the right party.
+            dead, why = hosted_link_dead(url)
+            if dead:
+                return None, (
+                    "Composio's sign-in page is down for every project right now "
+                    f"({why}). Nothing you did — we'll send a fresh link as soon "
+                    "as their side is back.")
             with self._lock:
-                self._links[app] = (body["url"], time.time())
-            return body["url"], None
+                self._links[app] = (url, time.time())
+            return url, None
         return None, body.get("error") or f"HTTP {code}"
 
 
