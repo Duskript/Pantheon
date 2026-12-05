@@ -198,32 +198,44 @@ def bind_addresses(explicit: list[str] | None) -> list[str]:
 
 # ── bridge control ───────────────────────────────────────────────────────────
 
-_HOSTED_404_MARKERS = ("This page could not be found", "page could not be found")
+_HOSTED_404_MARKERS = ("this page could not be found", "page could not be found")
+# A *working* link page carries the consent interstitial copy. The Next.js 404
+# boundary is also embedded in every healthy page's flight payload, so the 404
+# copy alone proves nothing — presence of the consent copy is the discriminator.
+_HOSTED_LIVE_MARKERS = ("wants to connect", "taking you to", "secured by composio")
 
 
-def hosted_link_dead(url: str, timeout: float = 8.0) -> tuple[bool, str]:
+def hosted_link_dead(url: str, timeout: float = 10.0) -> tuple[bool, str]:
     """Is Composio's hosted connect page actually serving this link?
 
-    Composio mints links happily even when its hosted page is broken: every
-    ``/link/<token>`` URL then renders their Next.js 404 (``x-matched-path:
-    /link/[token]``, body "This page could not be found"). Redirecting a client
-    into that dead end makes it look like *our* wiring is wrong, so probe first
-    and say the honest thing instead. A network failure from this box is not
-    proof of breakage -- in that case let the redirect through.
+    Composio mints links happily even when its hosted page cannot render them,
+    and redirecting a client into that dead end makes it look like *our* wiring
+    is wrong, so probe first and say the honest thing instead. A network failure
+    from this box is not proof of breakage -- in that case let the redirect
+    through.
+
+    The probe reads the page *after* redirects (connect.composio.dev 307s to
+    dashboard.composio.dev) and looks for the consent interstitial copy first.
+    Every healthy page also embeds Next.js's "This page could not be found"
+    not-found boundary in its RSC flight payload, so matching on that string
+    alone flagged healthy pages as dead and blocked every client connect click.
     """
     try:
         request = urllib.request.Request(
             url, headers={"user-agent": "pantheon-connect/1"})
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             status = resp.status
-            body = resp.read(400_000).decode(errors="replace")
+            body = resp.read(600_000).decode(errors="replace")
     except urllib.error.HTTPError as exc:
         return True, f"HTTP {exc.code}"
     except Exception:            # DNS/TLS/timeout — can't judge, don't block
         return False, ""
     if status == 404 or status >= 500:
         return True, f"HTTP {status}"
-    if any(marker in body for marker in _HOSTED_404_MARKERS):
+    haystack = body.lower()
+    if any(marker in haystack for marker in _HOSTED_LIVE_MARKERS):
+        return False, ""
+    if any(marker in haystack for marker in _HOSTED_404_MARKERS):
         return True, "Composio's hosted page rendered 404"
     return False, ""
 
