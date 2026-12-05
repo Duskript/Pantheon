@@ -35,10 +35,16 @@ Usage (foreground, for debugging):
 
 from __future__ import annotations
 
+# Standard-library imports for the client-facing Composio connect page:
+# argparse for the CLI surface, html/json for rendering and bridge payloads,
+# os/secrets/threading for the token and single-process server, re for parsing
+# `tailscale funnel status`, shlex for quoting ExecStart in the unit file, and
+# the urllib modules for the bridge/Composio HTTP calls.
 import argparse
 import html
 import json
 import os
+import re
 import secrets
 import shlex          # ExecStart quoting in render_unit — client labels contain spaces
 import socketserver
@@ -271,6 +277,21 @@ class Bridge:
             return []
         return body if isinstance(body, list) else body.get("connections", [])
 
+    def service_states(self) -> dict[str, dict]:
+        """Per-service state from the bridge, including Tool Router capability.
+
+        Old bridges have no /connectors/connected route; an empty map simply
+        means "show the account status alone", which is the previous behaviour.
+        """
+        try:
+            code, body = http_json(f"{self.url}/connectors/connected", timeout=15)
+        except Exception:                       # bridge too old or mid-restart
+            return {}
+        if code != 200 or not isinstance(body, dict):
+            return {}
+        services = body.get("services")
+        return services if isinstance(services, dict) else {}
+
     def connect_link(self, app: str) -> tuple[str | None, str | None]:
         with self._lock:
             hit = self._links.get(app)
@@ -376,13 +397,19 @@ def step_connect(bridge: Bridge, label: str, apps: list[str],
     for conn in bridge.connections():
         slug = (conn.get("toolkit") or {}).get("slug") or conn.get("provider") or ""
         by_toolkit[str(slug).lower()] = conn
+    states = bridge.service_states()
 
     rows = []
     for slug in apps:
         name, desc = KNOWN_APPS.get(slug, (slug, ""))
         acc = by_toolkit.get(slug)
         status = str((acc or {}).get("status") or "").upper()
-        if status == "ACTIVE":
+        usable = (states.get(slug) or {}).get("usable")
+        if status == "ACTIVE" and usable is False:
+            # The grant exists but Composio's Tool Router cannot use it yet.
+            pill = '<span class="pill wait">connected · needs finishing</span>'
+            action = ""
+        elif status == "ACTIVE":
             pill = '<span class="pill ok">connected</span>'
             action = ""
         elif status in ("INITIATED", "INITIALIZING", "PENDING"):
@@ -591,8 +618,47 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def funnel_url(port: int) -> str | None:
+    """The public https URL for this page, if a Tailscale Funnel proxies it.
+
+    ``tailscale funnel status`` prints the public host and, on a following line,
+    the local proxy it forwards to — e.g.::
+
+        https://pantheon-travelgem.tail164759.ts.net (Funnel on)
+        |-- / proxy http://127.0.0.1:8790
+
+    Only return a URL when that proxy points at *this* port, so a funnel serving
+    something else is never advertised as the connect link.
+    """
+    try:
+        out = subprocess.run(["tailscale", "funnel", "status"],
+                             check=False, capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    host = None
+    for line in out.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):      # header/comment block, not a mapping
+            continue
+        found = re.match(r"(https://[A-Za-z0-9.\-]+\.ts\.net)", stripped)
+        if found:
+            host = found.group(1)
+            continue
+        proxy = re.search(r"proxy\s+http://127\.0\.0\.1:(\d+)", stripped)
+        if proxy and host and int(proxy.group(1)) == port:
+            return host
+    return None
+
+
 def links_for(args: argparse.Namespace, token: str, addrs: list[str]) -> list[str]:
-    return [f"http://{addr}:{args.port}/?t={token}" for addr in addrs]
+    """Shareable links, public one first when a funnel fronts this page."""
+    links: list[str] = []
+    public = funnel_url(args.port)
+    if public:
+        links.append(f"{public}/?t={token}")
+    links.extend(f"http://{addr}:{args.port}/?t={token}" for addr in addrs)
+    return links
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -144,6 +144,35 @@ function usableConfig(item: RawAuthConfig): boolean {
 const MAX_AUTH_CONFIG_PAGES = 20;
 
 /**
+ * Count the ACTIVE connected accounts behind each auth config.
+ *
+ * A project can hold several auth configs for the same toolkit (a re-created
+ * OAuth app, an API-key config next to an OAuth one). A Session binds exactly
+ * one config per toolkit, so picking by recency alone can bind the config that
+ * owns no grants: the toolkit then looks connected on /connections while every
+ * tool call answers "No active connection found for toolkit(s) ...".
+ */
+async function activeAccountsByConfig(apiKey: string): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  try {
+    const accounts = await listConnectedAccounts(apiKey, null, []);
+    for (const account of accounts) {
+      if (!/^active$/i.test(account.status ?? "")) continue;
+      const configId = account.auth_config?.id;
+      if (!configId) continue;
+      counts[configId] = (counts[configId] ?? 0) + 1;
+    }
+  } catch (error) {
+    console.warn(
+      `[composio-bridge] could not read connected accounts while choosing auth configs (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+  }
+  return counts;
+}
+
+/**
  * Read the project's own (non-Composio-managed) auth configs, newest first per
  * toolkit. A read failure is reported, never fatal — Sessions keep the last
  * list or none.
@@ -187,10 +216,12 @@ export async function listProjectAuthConfigs(
     return { choices: {}, configs: {}, readError };
   }
 
+  const activeByConfig = await activeAccountsByConfig(apiKey);
   const choices: Record<string, AuthConfigChoice> = {};
   for (const [slug, configs] of byToolkit) {
     configs.sort(
       (a, b) =>
+        (activeByConfig[b.id] ?? 0) - (activeByConfig[a.id] ?? 0) ||
         (created.get(b.id) ?? "").localeCompare(created.get(a.id) ?? "") ||
         a.id.localeCompare(b.id),
     );
@@ -375,6 +406,8 @@ export interface ConnectedAccount {
   updated_at?: string;
   created_at?: string;
   toolkit?: { slug?: string };
+  /** The auth config this grant was made through — decides which duplicate wins. */
+  auth_config?: { id?: string };
 }
 
 export const MAX_CONNECTED_ACCOUNT_PAGES = 100;

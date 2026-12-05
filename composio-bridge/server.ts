@@ -81,12 +81,20 @@ app.get("/health", async (_req: Request, res: Response) => {
   try {
     const session = await ensureSession(key);
     const accounts = await listConnectedAccounts(key, session.config?.user_id ?? null);
+    // Report ACTIVE grants only: expired rows used to inflate this count and made
+    // "connections: 18" look healthy while three of those toolkits could not run.
+    const active = accounts.filter((account) => /^active$/i.test(account.status ?? ""));
+    const toolkits = Array.from(
+      new Set(active.map((account) => account.toolkit?.slug ?? "").filter(Boolean)),
+    ).sort();
     return res.json({
       status: "ok",
       composio: true,
       configured: true,
       key_valid: true,
-      connections: accounts.length,
+      connections: active.length,
+      accounts_total: accounts.length,
+      active_toolkits: toolkits,
       session_id: session.session_id,
     });
   } catch (error) {
@@ -256,6 +264,36 @@ app.delete("/connections/:id", async (req: Request, res: Response) => {
 // One request returns every service and its accounts. Shape matches the
 // OpenMausBot contract so any client (wizard, dashboard, bot) can consume it.
 
+/**
+ * Per-auth-config Tool Router capability.
+ *
+ * A toolkit can hold an ACTIVE grant on a config whose Tool Router flag is off;
+ * the bridge then reports the service as connected while every tool call answers
+ * "No active connection found for toolkit(s) ...". Read the flags so callers can
+ * tell "connected" from "actually runnable".
+ */
+async function routerFlagByConfig(key: string): Promise<Record<string, boolean>> {
+  const flags: Record<string, boolean> = {};
+  try {
+    const res = await fetch(`${apiBase()}/auth_configs?limit=100`, {
+      headers: { "x-api-key": key },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return flags;
+    const body = (await res.json()) as { items?: { id?: string; is_enabled_for_tool_router?: boolean | null }[] };
+    for (const item of body.items ?? []) {
+      if (item.id) flags[item.id] = item.is_enabled_for_tool_router === true;
+    }
+  } catch (error) {
+    console.warn(
+      `[composio-bridge] could not read auth config router flags (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+  }
+  return flags;
+}
+
 app.get("/connectors/connected", async (req: Request, res: Response) => {
   const key = projectKey();
   if (!key) {
@@ -273,20 +311,37 @@ app.get("/connectors/connected", async (req: Request, res: Response) => {
       .map((s) => canonicalToolkitSlug(s))
       .filter(Boolean);
 
-    const [accounts, toolkits] = await Promise.all([
+    const [accounts, toolkits, routerFlags] = await Promise.all([
       listConnectedAccounts(key, userId, requested).catch(() => []),
       sessionToolkits(key, session.session_id, requested).catch(() => []),
+      routerFlagByConfig(key),
     ]);
 
-    const services: Record<string, { connected: boolean; pending: boolean; status?: string; accounts: unknown[] }> = {};
+    interface ServiceState {
+      connected: boolean;
+      pending: boolean;
+      /** connected AND runnable: at least one ACTIVE grant on a Tool-Router config. */
+      usable: boolean;
+      status?: string;
+      accounts: unknown[];
+    }
+    const services: Record<string, ServiceState> = {};
     for (const account of accounts) {
       const slug = account.toolkit?.slug ? canonicalToolkitSlug(account.toolkit.slug) : "";
       if (!slug) continue;
-      const entry = services[slug] ?? { connected: false, pending: false, accounts: [] };
-      entry.accounts.push({ id: account.id, alias: account.alias ?? null, status: account.status });
+      const entry = services[slug] ?? { connected: false, pending: false, usable: false, accounts: [] };
+      const configId = account.auth_config?.id ?? "";
+      const routerEnabled = configId ? routerFlags[configId] === true : false;
+      entry.accounts.push({
+        id: account.id,
+        alias: account.alias ?? null,
+        status: account.status,
+        router_enabled: routerEnabled,
+      });
       if (/^active$/i.test(account.status ?? "")) {
         entry.connected = true;
         entry.status = account.status;
+        if (routerEnabled) entry.usable = true;
       } else if (/^(initiated|initializing|pending)$/i.test(account.status ?? "")) {
         entry.pending = true;
       }
@@ -295,8 +350,11 @@ app.get("/connectors/connected", async (req: Request, res: Response) => {
     for (const toolkit of toolkits) {
       const slug = toolkit.slug ? canonicalToolkitSlug(toolkit.slug) : "";
       if (!slug) continue;
-      const entry = services[slug] ?? { connected: false, pending: false, accounts: [] };
-      if (toolkit.is_no_auth) entry.connected = true;
+      const entry = services[slug] ?? { connected: false, pending: false, usable: false, accounts: [] };
+      if (toolkit.is_no_auth) {
+        entry.connected = true;
+        entry.usable = true;
+      }
       services[slug] = entry;
     }
     res.json({ configured: true, key_valid: true, services });
