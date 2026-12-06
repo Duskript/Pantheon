@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
-"""Failed Trajectory Mining — find the most common failure modes each week."""
+"""Failed Trajectory Mining — find the most common failure modes each week.
+
+Precision gate (added 2026-11-29): the ichor_events stream is overwhelmingly
+regex-derived (``source='tier_a'``), so a bare keyword hit is NOT evidence of a
+failure — it is usually report prose that happens to use the word "failed".
+A pattern is only promoted when it clears a corroboration test, and patterns
+that are really one ingest batch are collapsed to a single occurrence.
+
+See skill ``hermes-dojo-prevention/failed-trajectory-mining-precision``.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -28,20 +38,167 @@ FAILURE_KEYWORDS = (
 MIN_OCCURRENCES: int = 2
 MAX_PATTERNS: int = 5
 
+# --- Corroboration: a real failure leaves one of these behind -----------------
+# Deliberately excludes bare `HTTP 2xx` — a 200 is a success, yet the old
+# `HTTP \\d{3}` clause counted it as a failure signature.
+CONCRETE_SIGNATURES: Tuple[re.Pattern, ...] = (
+    re.compile(r"\b\w+(?:Error|Exception)\b"),
+    re.compile(r"Traceback \(most recent call last\)"),
+    re.compile(r"exit code \d+"),
+    re.compile(r"\bexit 12[0-9]\b"),
+    re.compile(r"HTTP [45]\d{2}"),
+    re.compile(r"\b(?:ModuleNotFoundError|ImportError|OperationalError|"
+               r"AssertionError|TimeoutError|ConnectionError|ConnectError)\b"),
+)
+
+# The miner's own output / sibling monitor dumps get re-ingested as tier_a
+# blocker rows; counting them measures the dojo's own exhaust.
+ECHO_PATTERNS: Tuple[re.Pattern, ...] = (
+    re.compile(r"\(\d+ occurrences\)"),
+    re.compile(r"Gods: \{"),
+    re.compile(r"Types: \["),
+    re.compile(r"\bSample:"),
+    re.compile(r"retry_patterns\s*[:=]\s*\["),
+    re.compile(r"correction_samples"),
+    re.compile(r"Treat single-keyword patterns"),
+)
+
+CODE_SHAPE = re.compile(r"\d+\||\{\}|\[\[|\]\]|\\n|\\u[0-9a-fA-F]{4}")
+
+
+def _alpha_ratio(text: str) -> float:
+    """Fraction of non-space characters that are alphabetic."""
+    solid = [c for c in text if not c.isspace()]
+    if not solid:
+        return 0.0
+    return sum(1 for c in solid if c.isalpha()) / len(solid)
+
+
+def _is_echo(text: str) -> bool:
+    """True when the row is the miner's / a monitor's own output."""
+    return any(p.search(text) for p in ECHO_PATTERNS)
+
+
+def _has_concrete_signature(text: str) -> bool:
+    """True when the text carries a real, machine-shaped error signal."""
+    return any(p.search(text) for p in CONCRETE_SIGNATURES)
+
+
+def _is_prose_artifact(text: str, subject: str) -> bool:
+    """Prose that still names a concrete artifact (file:line, script, exit code)."""
+    if _alpha_ratio(text) < 0.9:
+        return False
+    if len(text.split()) < 8:
+        return False
+    if CODE_SHAPE.search(text) or "`" in text:
+        return False
+    # Must name *where* the failure happened, not merely assert that it did.
+    return bool(re.search(r"[\w./-]+\.(?:py|sh|js|ts|json|md|db)\b|:\d+\b", text))
+
+
+def _is_corroborated(ev: Dict[str, Any]) -> bool:
+    """Apply the precision gate from the prevention skill."""
+    subject = ev.get("subject") or ""
+    raw = ev.get("raw_text") or ""
+    text = f"{subject} {raw}"
+
+    if _is_echo(text):
+        return False
+    # 1. Authored by a god/manual source rather than the tier_a regex extractor.
+    if (ev.get("source") or "") != "tier_a":
+        return True
+    # 2. A concrete error signature anywhere in the row.
+    if _has_concrete_signature(text):
+        return True
+    # 3. Prose that names the concrete artifact that failed.
+    return _is_prose_artifact(raw, subject)
+
 
 def _failure_signature(subject: str, raw_text: str) -> str:
-    text = f"{subject} {raw_text}".lower()
+    """Prefer a concrete error token; fall back to the first keyword hit."""
+    text = f"{subject} {raw_text}"
+    concrete = re.search(r"\b\w+(?:Error|Exception)\b", text)
+    if concrete:
+        return concrete.group(0).lower()
+    http = re.search(r"HTTP [45]\d{2}", text)
+    if http:
+        return http.group(0).upper()
+    lowered = text.lower()
     for kw in FAILURE_KEYWORDS:
-        if kw in text:
+        if kw in lowered:
             return kw
     words = [w for w in subject.lower().split() if len(w) > 2]
     return words[0] if words else "unknown"
+
+
+def _collapse_batches(events: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Return (independent_count, largest_batch_size).
+
+    If >=70% of hits share one minute they are a single ingest batch, not N
+    independent failures.
+    """
+    if not events:
+        return 0, 0
+    minutes = Counter((e.get("created_at") or "")[:16] for e in events)
+    minute, biggest = minutes.most_common(1)[0]
+    if biggest >= 0.7 * len(events):
+        return 1, biggest
+    return len(events), biggest
+
+
+# --- Artifact clustering: a shared WORD is not a shared failure -----------------
+_TOKEN_RE = re.compile(r"[A-Za-z][\w./-]{4,}[A-Za-z0-9_]")
+# Generic error types are the *signature*, not the artifact causing it.
+_GENERIC_TOKENS = frozenset({"typeerror", "valueerror", "runtimeerror", "keyerror",
+                             "attributeerror", "assertionerror", "exception",
+                             "error", "traceback"})
+
+
+def _artifact_tokens(text: str) -> set:
+    """Code-shaped identifiers in ``text``: ``FooteredReply``, ``browser_exec``,
+    ``session_id``, ``gateway/run_turn.py``. Plain lowercase English is dropped,
+    so two unrelated rows sharing only ``TypeError`` share no artifact."""
+    tokens = set()
+    for raw in _TOKEN_RE.findall(text or ""):
+        tok = raw.strip("./-")
+        if len(tok) < 6 or tok.lower() in _GENERIC_TOKENS:
+            continue
+        has_inner_upper = any(c.isupper() for c in tok[1:])
+        if not (has_inner_upper or "_" in tok or "/" in tok or "-" in tok
+                or "." in tok):
+            continue
+        tokens.add(tok.lower())
+    return tokens
+
+
+def _cluster_by_artifact(sig: str, events: List[Dict[str, Any]]) -> List[List[Dict]]:
+    """Split one signature group into clusters that share a code artifact.
+
+    Measured 2026-12-06: ``typeerror`` (2) mixed report prose about
+    ``browser_exec`` with a real ``FooteredReply.__new__()`` crash. Events with
+    no code token stay singletons -- prose recurrence alone is not a pattern.
+    """
+    clusters: List[Dict[str, Any]] = []
+    for ev in events:
+        toks = _artifact_tokens(f"{ev.get('subject') or ''} {ev.get('raw_text') or ''}")
+        if not toks:
+            clusters.append({"tokens": set(), "events": [ev]})
+            continue
+        for c in clusters:
+            if c["tokens"] and c["tokens"] & toks:
+                c["tokens"] |= toks
+                c["events"].append(ev)
+                break
+        else:
+            clusters.append({"tokens": set(toks), "events": [ev]})
+    return [c["events"] for c in sorted(clusters, key=lambda c: -len(c["events"]))]
 
 
 def find_failure_patterns(
     db_path: str | None = None,
     days: int = 7,
     reference_now: datetime | None = None,
+    raw_mode: bool = False,
 ) -> Dict[str, Any]:
     path = Path(db_path or ICHOR_DB)
     if not path.exists():
@@ -55,24 +212,43 @@ def find_failure_patterns(
 
     type_ph = ", ".join("?" for _ in FAILURE_EVENT_TYPES)
     rows = conn.execute(
-        f"SELECT id, subject, raw_text, god_name, event_type, importance, created_at "
+        f"SELECT id, subject, raw_text, god_name, event_type, importance, created_at, source "
         f"FROM ichor_events "
         f"WHERE event_type IN ({type_ph}) "
         f"  AND created_at >= ? "
         f"ORDER BY created_at DESC "
-        f"LIMIT 500",
+        f"LIMIT 5000",
         (*FAILURE_EVENT_TYPES, cutoff),
     ).fetchall()
+    # Coverage check: a newest-N slice is not the window. 2026-12-06 measured
+    # 1,051 in-window rows against the old LIMIT 500 -> 52% uninspected, and the
+    # rows past the cap held the week's only new corroborated signature.
+    in_window = conn.execute(
+        f"SELECT COUNT(*) FROM ichor_events "
+        f"WHERE event_type IN ({type_ph}) AND created_at >= ?",
+        (*FAILURE_EVENT_TYPES, cutoff),
+    ).fetchone()[0]
     conn.close()
 
     text_matches: List[Dict[str, Any]] = []
+    rejected = 0
     for row in rows:
-        raw = (row["raw_text"] or "").lower()
-        if any(kw in raw for kw in FAILURE_KEYWORDS):
-            text_matches.append(dict(row))
+        rec = dict(row)
+        raw = (rec["raw_text"] or "").lower()
+        if not any(kw in raw for kw in FAILURE_KEYWORDS):
+            continue
+        if raw_mode or _is_corroborated(rec):
+            text_matches.append(rec)
+        else:
+            rejected += 1
 
     if not text_matches:
-        return {"patterns": [], "total_events_scanned": len(rows)}
+        return {
+            "patterns": [],
+            "total_events_scanned": len(rows),
+            "rows_in_window": in_window,
+            "rejected_uncorroborated": rejected,
+        }
 
     by_sig: Dict[str, List[Dict]] = defaultdict(list)
     for ev in text_matches:
@@ -84,22 +260,37 @@ def find_failure_patterns(
 
     patterns: List[Dict[str, Any]] = []
     for sig, events in sorted(by_sig.items(), key=lambda x: -len(x[1])):
-        if len(events) < MIN_OCCURRENCES:
-            continue
-        gods = Counter(e.get("god_name", "") for e in events)
-        sample_raw = (events[0].get("raw_text") or "")[:200].replace("\n", " ")
-        patterns.append({
-            "signature": sig,
-            "occurrences": len(events),
-            "god_distribution": dict(gods.most_common(3)),
-            "sample_id": events[0]["id"],
-            "sample_raw": sample_raw,
-            "event_types": list({e.get("event_type", "") for e in events}),
-        })
+        for cluster in _cluster_by_artifact(sig, events):
+            independent, batch = _collapse_batches(cluster)
+            # A single ingest batch cannot clear the recurrence threshold on its own.
+            if independent < MIN_OCCURRENCES:
+                continue
+            gods = Counter(e.get("god_name", "") for e in cluster)
+            sample_raw = (cluster[0].get("raw_text") or "")[:200].replace("\n", " ")
+            patterns.append({
+                "signature": sig,
+                "occurrences": independent,
+                "raw_occurrences": len(cluster),
+                "largest_batch": batch,
+                "god_distribution": dict(gods.most_common(3)),
+                "artifacts": sorted(_artifact_tokens(
+                    " ".join(f"{e.get('subject') or ''} {e.get('raw_text') or ''}"
+                             for e in cluster)))[:5],
+                "sample_id": cluster[0]["id"],
+                "sample_raw": sample_raw,
+                "event_types": list({e.get("event_type", "") for e in cluster}),
+            })
+            if len(patterns) >= MAX_PATTERNS:
+                break
         if len(patterns) >= MAX_PATTERNS:
             break
 
-    return {"patterns": patterns, "total_events_scanned": len(rows)}
+    return {
+        "patterns": patterns,
+        "total_events_scanned": len(rows),
+        "rows_in_window": in_window,
+        "rejected_uncorroborated": rejected,
+    }
 
 
 def log_pattern(pattern: Dict[str, Any], action: str = "analyzed") -> None:
@@ -114,97 +305,46 @@ def log_pattern(pattern: Dict[str, Any], action: str = "analyzed") -> None:
         fh.write(json.dumps(entry) + "\n")
 
 
-def create_prevention_skill(
-    pattern: Dict[str, Any],
-    action: str = "logged",
-) -> None:
-    """Create a prevention skill based on a failure pattern."""
-    signature = pattern["signature"]
-    occurrences = pattern["occurrences"]
-    god_dist = pattern["god_distribution"]
-    event_types = pattern["event_types"]
-    
-    # Analyze what caused the recurrence
-    recurrence_reason = ""
-    guard_condition = ""
-    resolution_step = ""
-    
-    # Check each event_type to find common prevention issues
-    for et in event_types:
-        for god_name, count in god_dist.items():
-            # If default god failed often, check if there's a general config issue
-            # If specific god failed, check that god's specific code
-            if count >= occurrences / len(event_types) and et == "blocker":
-                recurrence_reason = f"Default god ({god_name}) failed {occurrences} times"
-                if "timeout" in et:
-                    guard_condition = "Subprocess timeout handling - check process timeout limits"
-                    resolution_step = "Increase subprocess timeout or add signal handler for SIGTERM"
-                elif "permission" in et:
-                    guard_condition = "File/permission check - ensure proper access rights"
-                    resolution_step = "Fix file permissions or use os.chmod() for directory access"
-                else:
-                    guard_condition = "Resource access - verify file/directory existence before operations"
-                    resolution_step = "Check file permissions and use exist() before open() or read()"
-            elif et in ["timeout", "connection refused"]:
-                recurrence_reason = f"{god_name} failed {count} times - likely resource exhaustion"
-                guard_condition = "Connection/resource check - verify timeout settings before long operations"
-                resolution_step = "Reduce timeout values or add connection retry logic with exponential backoff"
-    
-    # Build skill description
-    trigger = f"Pattern signature '{signature}' failed {occurrences} times across event type(s): {', '.join(event_types)}"
-    
-    skill = {
-        "trigger_condition": trigger,
-        "guard_condition": guard_condition,
-        "resolution_step": resolution_step,
-        "prevention_strategy": "implement_guard"
-    }
-    
-    # Log the skill
-    log_pattern(skill, "created")
-    
-    # Save to file
-    skill_file = DOJO_DIR / f"skills_{signature}.py"
-    with open(skill_file, "w") as fh:
-        fh.write(json.dumps(skill, indent=2))
-    
-    # Print summary
-    print(f"\nPrevention skill created:")
-    print(f"  Signature: {signature}")
-    print(f"  Occurrences: {occurrences}")
-    print(f"  Trigger: {trigger}")
-    print(f"  Guard: {guard_condition}")
-    print(f"  Resolution: {resolution_step}")
-    print(f"  File: {skill_file}")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="Failed Trajectory Mining")
     ap.add_argument("--days", type=int, default=7, help="Look-back window (default: 7)")
     ap.add_argument("--db", default=str(ICHOR_DB), help="Path to ichor.db")
     ap.add_argument("--json", action="store_true", help="Output JSON instead of text")
-    ap.add_argument("--create-skill", action="store_true", help="Create prevention skills for patterns")
+    ap.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable the corroboration gate (pre-2026-11-29 behaviour, noisy)",
+    )
     args = ap.parse_args()
 
-    result = find_failure_patterns(db_path=args.db, days=args.days)
+    result = find_failure_patterns(
+        db_path=args.db, days=args.days, raw_mode=args.raw
+    )
 
     if args.json:
         print(json.dumps(result, indent=2, default=str))
-        # Extract PATTERN_DICT for use by log_pattern
-        PATTERN_DICT = {
-            p["signature"]: {"occurrences": p["occurrences"], "god_distribution": p["god_distribution"], "event_types": p["event_types"]}
-            for p in result["patterns"]
-        }
         return
-    else:
-        scanned = result.get("total_events_scanned", 0)
-        print(f"Scanned {scanned} events, found {len(result.get('patterns', []))} failure pattern(s):")
-        for p in result.get("patterns", []):
-            print(f"PATTERN: {p['signature']} ({p['occurrences']} occurrences)")
-            print(f"  Gods: {p['god_distribution']}")
-            print(f"  Types: {p['event_types']}")
-            print(f"  Sample: {p['sample_raw'][:150]}")
-            print()
+
+    scanned = result.get("total_events_scanned", 0)
+    in_window = result.get("rows_in_window", scanned)
+    rejected = result.get("rejected_uncorroborated", 0)
+    coverage = "" if in_window == scanned else f" of {in_window} in-window"
+    print(
+        f"Scanned {scanned}{coverage} events, found {len(result.get('patterns', []))} "
+        f"failure pattern(s); rejected {rejected} uncorroborated keyword hit(s)."
+    )
+    for p in result.get("patterns", []):
+        print(f"PATTERN: {p['signature']} ({p['occurrences']} occurrences)")
+        print(f"  Gods: {p['god_distribution']}")
+        print(f"  Types: {p['event_types']}")
+        print(f"  Artifacts: {p.get('artifacts') or ['(none)']}")
+        if p.get("raw_occurrences", p["occurrences"]) != p["occurrences"]:
+            print(
+                f"  Note: {p['raw_occurrences']} rows collapsed to "
+                f"{p['occurrences']} independent (one ingest batch of {p['largest_batch']})"
+            )
+        print(f"  Sample: {p['sample_raw'][:150]}")
+        print()
 
 
 if __name__ == "__main__":
