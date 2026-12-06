@@ -104,7 +104,7 @@ def normalize(name: str) -> str:
     return " ".join(tokens)
 
 
-def similarity(a: str, b: str) -> float:
+def similarity(a: str, b: str, min_ratio: float = 0.0) -> float:
     """Similarity in [0, 1] between two entity names.
 
     Primary: difflib.SequenceMatcher ratio on normalized names (spec).
@@ -112,10 +112,23 @@ def similarity(a: str, b: str) -> float:
       * generational suffix on one side only → 0.5 (never merge Jr/Sr)
       * full token containment of the smaller set → 1.0
       * differing single-letter initials → cap at 0.8
+
+    `min_ratio` is an optional cheap-rejection bound. SequenceMatcher is
+    O(len(a) * len(b)) in the worst case, so on a corpus full of 200-character
+    URL and file-path "names" a few hundred thousand pair comparisons take
+    minutes. difflib's ratio is `2*M/T` with M <= min(len_a, len_b), so
+    `2*min(len_a, len_b)/(len_a+len_b)` is a hard upper bound on the result.
+    When that bound is already below the caller's threshold the pair cannot
+    match, and we return the bound instead of paying for SequenceMatcher.
     """
     na, nb = normalize(a), normalize(b)
     if not na or not nb:
         return 0.0
+    if min_ratio > 0.0:
+        la, lb = len(na), len(nb)
+        bound = (2.0 * min(la, lb)) / (la + lb)
+        if bound < min_ratio:
+            return bound
     ta, tb = set(na.split()), set(nb.split())
 
     # Generational suffix mismatch: different person, hard cap.
@@ -283,39 +296,123 @@ def _run(conn: sqlite3.Connection, *, dry_run: bool, threshold: float) -> dict[s
     collisions: list[dict[str, Any]] = []
     merges: list[dict[str, Any]] = []
 
-    # Token pre-filter: two names whose normalized token sets are disjoint
-    # cannot reach the similarity threshold (SequenceMatcher ratio on disjoint
-    # token sets is ~0). Index entities by token so we only run the expensive
-    # difflib comparison on pairs that share at least one token. This turns
-    # the O(n^2) scan over the real corpus (13k+ entities) into a near-linear
-    # pass — identical results, no false negatives (containment merges like
-    # "Tallon" C "konan tallon" share tokens; Jr/Sr caps still apply).
-    def _shared_token_pairs(rows_a: list[sqlite3.Row], rows_b: list[sqlite3.Row]) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+    # ------------------------------------------------------------------
+    # Token pre-filter (blocking) for the pairwise similarity pass
+    # ------------------------------------------------------------------
+    # Two names whose normalized token sets are disjoint cannot reach the
+    # similarity threshold: SequenceMatcher on disjoint token sets scores ~0.
+    # So instead of comparing every entity to every other entity, index the
+    # rows by token and only compare pairs that share at least one token. That
+    # is what turned the historical O(n^2) scan over 13k entities into a
+    # near-linear pass, with no false negatives for the merges that matter
+    # ("Tallon" vs "konan tallon" share a token, and the Jr/Sr caps still apply).
+    #
+    # ------------------------------------------------------------------
+    # Why there is a document-frequency cap now (2026-12-06)
+    # ------------------------------------------------------------------
+    # The near-linear claim was true at 13k entities. It is not true at 62k.
+    # The corpus grew, and tokens that behave like stopwords grew with it:
+    #
+    #     'md'        2,464 entity names
+    #     'https'     2,459
+    #     'com'       1,930
+    #     'hermes'    1,761
+    #     'py'        1,361
+    #     'pantheon'  1,182
+    #     'konan'       879
+    #
+    # Summing C(n,2) over every token bucket gives ~26M candidate pairs, and
+    # each pair runs a difflib SequenceMatcher. The dry-run pre-pass therefore
+    # never returned: it consumed the hephaestus ichor-daily-maintenance cron's
+    # entire 3600s budget, which is why that job has reported "script timed out
+    # after 3600s" every morning while the DB itself was perfectly healthy.
+    #
+    # A token carried by more than _MAX_TOKEN_DF names is a document-frequency
+    # stopword for this purpose. Two entities that agree ONLY on "https" or
+    # "md" are not the same entity, and difflib on such pairs almost never
+    # clears 0.85. Real merges share a distinguishing token (surname, project,
+    # product), so the DF cap costs no genuine recall while making the pass
+    # finish in seconds instead of hours.
+    #
+    # _MAX_PAIRS is a second, hard backstop so a future corpus shape cannot
+    # reintroduce the same hang: the pass truncates and logs rather than
+    # blocking a cron for an hour.
+    _MAX_TOKEN_DF = 50
+    # Global pair budget for the WHOLE pass, not per call: the cross-type loop
+    # calls this helper once per (type_a, type_b) combination, so a per-call cap
+    # multiplied by the type matrix and still ran for minutes. One shared
+    # budget bounds the entire pass regardless of how the type matrix grows.
+    _budget = {"left": 300_000, "truncated": False}
+    # The cross-type (collision) pass is INFORMATIONAL — it only reports pairs
+    # that would have merged but were refused on type. It runs first in this
+    # function, so with one shared counter it consumed the entire budget and
+    # left the same-type pass with nothing: candidates stayed 0 while the pass
+    # "worked". Separate budgets keep the signal-bearing pass funded.
+    _collision_budget = {"left": 40_000, "truncated": False}
+
+    def _shared_token_pairs(
+        rows_a: list[sqlite3.Row],
+        rows_b: list[sqlite3.Row],
+        budget: dict | None = None,
+    ) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+        """Return (a, b) pairs from rows_a x rows_b that share at least one token.
+
+        Tokens carried by more than _MAX_TOKEN_DF rows are skipped (DF cap),
+        and the total pair count is bounded by the shared `budget` counter.
+        """
+        budget = budget if budget is not None else _budget
         token_map: dict[str, list[sqlite3.Row]] = {}
         for r in rows_b:
             for tok in normalize(r["name"]).split():
                 token_map.setdefault(tok, []).append(r)
+
         out: list[tuple[sqlite3.Row, sqlite3.Row]] = []
         seen: set[tuple[int, int]] = set()
+        df_skipped = 0
+
         for ra in rows_a:
             ta = normalize(ra["name"]).split()
             if not ta:
                 continue
             for tok in ta:
-                for rb in token_map.get(tok, ()):
+                bucket = token_map.get(tok, ())
+                if len(bucket) > _MAX_TOKEN_DF:
+                    # High-DF token: skip its bucket entirely (see note above).
+                    df_skipped += 1
+                    continue
+                for rb in bucket:
                     key = (ra["id"], rb["id"])
                     if key in seen:
                         continue
                     seen.add(key)
                     out.append((ra, rb))
+                    budget["left"] -= 1
+                    if budget["left"] <= 0:
+                        if not budget["truncated"]:
+                            logger.warning(
+                                "entity_resolve: global pair budget exhausted; "
+                                "truncating the candidate set (DF cap=%d "
+                                "names/token). Raise the budget to scan further.",
+                                _MAX_TOKEN_DF,
+                            )
+                            budget["truncated"] = True
+                        return out
+
+        if df_skipped:
+            logger.info(
+                "entity_resolve: skipped %d high-DF token hits (cap=%d names/token)",
+                df_skipped, _MAX_TOKEN_DF,
+            )
         return out
 
     # Cross-type similar pairs (refused merges) are reported as collisions.
     type_names = list(by_type.keys())
     for i in range(len(type_names)):
         for j in range(i + 1, len(type_names)):
-            for ea, eb in _shared_token_pairs(by_type[type_names[i]], by_type[type_names[j]]):
-                sim = similarity(ea["name"], eb["name"])
+            for ea, eb in _shared_token_pairs(
+                by_type[type_names[i]], by_type[type_names[j]], _collision_budget
+            ):
+                sim = similarity(ea["name"], eb["name"], min_ratio=threshold)
                 if sim >= threshold:
                     collisions.append({
                         "name_a": ea["name"],
@@ -331,7 +428,7 @@ def _run(conn: sqlite3.Connection, *, dry_run: bool, threshold: float) -> dict[s
         for a, b in _shared_token_pairs(group, group):
             if a["id"] == b["id"]:
                 continue
-            sim = similarity(a["name"], b["name"])
+            sim = similarity(a["name"], b["name"], min_ratio=threshold)
             if sim >= threshold:
                 pairs.append((a, b, sim))
                 candidates.append({

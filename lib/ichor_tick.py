@@ -464,6 +464,42 @@ def _step_extract(dry_run: bool = True) -> Dict[str, Any]:
         "relationships_created": total_relationships,
         "provider": provider_name,
     }
+
+    # Truthfulness: a zero here is NOT "extraction is broken".
+    #
+    # `l2-drainer.service` runs every 20 min and advances this SAME cursor, so a
+    # two-hourly tick usually finds nothing left to do and reports
+    # `batches_run=0`. Every monitor reading that line called it "a no-op" —
+    # including the Morning Briefing, which spent a day chasing a dead pipeline
+    # that was in fact extracting ~1k entities/day. Report the corpus state
+    # instead of a bare zero: residual pending events + caught_up.
+    try:
+        _con = sqlite3.connect(str(_ICHOR_DB))
+        try:
+            _res_row = _con.execute(
+                "SELECT COUNT(*) FROM cold_events WHERE id > ?", (cursor,)
+            ).fetchone()
+            _tot_row = _con.execute("SELECT COUNT(*) FROM cold_events").fetchone()
+        finally:
+            _con.close()
+        out["residual_events"] = int(_res_row[0]) if _res_row else 0
+        out["corpus_events"] = int(_tot_row[0]) if _tot_row else 0
+    except sqlite3.Error as e:
+        logger.warning("l2_extract: could not measure residual: %s", e)
+        out["residual_events"] = None
+
+    if not last_error and events_processed == 0 and out.get("residual_events") == 0:
+        out["status"] = "caught_up"
+        out["caught_up"] = True
+        try:
+            # Who moved the cursor last? The drainer writes a `writer` key the
+            # tick's reader ignores, so it is free evidence of ownership.
+            _state = json.loads(_L2_EXTRACT_STATE.read_text())
+            out["cursor_writer"] = _state.get("writer") or "ichor-tick"
+            out["cursor_updated_at"] = _state.get("updated_at")
+        except (OSError, json.JSONDecodeError, ValueError):
+            out["cursor_writer"] = "unknown"
+
     if last_error:
         out["last_error"] = last_error
         # A failure mid-loop is a DEGRADED step, not a quiet zero. This
@@ -712,27 +748,54 @@ def _step_brief(dry_run: bool = True) -> Dict[str, Any]:
     out_dir = _HOME / "pantheon" / "logs" / "ichor_tick" / datetime.now().strftime("%Y-%m-%d")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Brief — per-god awareness (replaces ichor_subconscious)
-    from lib.ichor_brief import build_brief
-    brief_md = build_brief(god_name="marvin", limit=20, min_score=0.2, output_format="markdown")
-    (out_dir / "brief_marvin.md").write_text(brief_md)
-    # A file existing is not a brief. build_brief emits a fixed sentinel when
-    # there is nothing to say, and this step previously set brief_generated=True
-    # regardless — so the flag meant "a file was written", never "a brief was
-    # produced". 100 date-stamped directories of a 171-byte stub were reported
-    # as success.
-    result["brief_has_content"] = "No ichor events yet" not in brief_md
-    result["brief_generated"] = bool(result["brief_has_content"])
-    result["brief_path"] = str(out_dir / "brief_marvin.md")
-    if not result["brief_has_content"]:
-        result["brief_note"] = "empty stub — no events to report for marvin"
-
-    # Digest — shared context (replaces inject-shared-context)
+    # Digest — shared context (replaces inject-shared-context). Built FIRST so
+    # the per-god brief loop can use the authoritative ticked-god list instead
+    # of a hardcoded name.
     from lib.ichor_subconscious import tick as subconscious_tick
     digest = subconscious_tick(god_name="", dry_run=False)
     (out_dir / "digest.json").write_text(json.dumps(digest, indent=2, default=str))
     result["digest_generated"] = True
     result["digest_path"] = str(out_dir / "digest.json")
+
+    # Brief — per-god awareness (replaces ichor_subconscious).
+    #
+    # This used to call build_brief(god_name="marvin") unconditionally, so the
+    # tick wrote `brief_marvin.md` on every run and NO OTHER GOD EVER GOT ONE.
+    # Ten of eleven gods had no per-god brief and the summary could not tell.
+    from lib.ichor_brief import build_brief
+
+    _digest_res = digest.get("results") if isinstance(digest, dict) else {}
+    _digest_res = _digest_res if isinstance(_digest_res, dict) else {}
+    gods = [g for g in _digest_res.keys() if g]
+    if not gods:
+        gods = ["marvin"]
+
+    briefs: Dict[str, Any] = {}
+    with_content = 0
+    for god in gods:
+        try:
+            md = build_brief(god_name=god, limit=20, min_score=0.2,
+                             output_format="markdown")
+        except Exception as exc:  # one god's bad row must not kill the step
+            briefs[god] = {"path": None, "error": f"{type(exc).__name__}: {exc}"}
+            continue
+        path = out_dir / f"brief_{god}.md"
+        path.write_text(md)
+        has_content = "No ichor events yet" not in md
+        with_content += 1 if has_content else 0
+        briefs[god] = {"path": str(path), "has_content": has_content}
+
+    result["briefs"] = briefs
+    result["briefs_written"] = len(briefs)
+    result["briefs_with_content"] = with_content
+    result["brief_has_content"] = with_content > 0
+    result["brief_generated"] = with_content > 0
+    # Back-compat: marvin's path has been the reported one since v1.
+    result["brief_path"] = (briefs.get("marvin") or {}).get("path")
+    if with_content == 0:
+        result["brief_note"] = (
+            f"empty stubs — no events above min_score for any of {len(briefs)} gods"
+        )
 
     # `events_delivered` is the key the summary reads — and NOTHING in the repo
     # wrote it, so the brief line reported gods_reported=0 on every run
@@ -1002,15 +1065,28 @@ def main() -> int:
             details.append(f"new_events={s.get('new_events',0)}")
             details.append(f"sessions={s.get('sessions_since_last',0)}")
         elif step_name == "extract":
+            # NOTE: a zero batch count is normal and healthy when the 20-minute
+            # `l2-drainer.service` already emptied the shared cursor before this
+            # two-hourly tick ran. Printing a bare "batches=0" made every reader
+            # (including the Morning Briefing) call a working pipeline dead, so
+            # the corpus state is printed alongside it.
             if skipped:
                 details.append(f"SKIPPED: {skipped[:50]}")
             elif dry:
                 details.append(f"residual={s.get('residual_events',0)} events")
             else:
+                if s.get("caught_up"):
+                    details.insert(0, "CAUGHT-UP")
                 details.append(f"batches={s.get('batches_run',0)}")
                 details.append(f"events={s.get('events_processed',0)}")
                 details.append(f"entities={s.get('entities_created',0)}")
                 details.append(f"rels={s.get('relationships_created',0)}")
+                if s.get("residual_events") is not None:
+                    details.append(
+                        f"residual={s.get('residual_events')}/{s.get('corpus_events')}"
+                    )
+                if s.get("cursor_writer"):
+                    details.append(f"cursor_owner={s.get('cursor_writer')}")
             if error:
                 details.append(f"ERROR: {error[:40]}")
         elif step_name == "finalize":
@@ -1031,11 +1107,22 @@ def main() -> int:
         elif step_name == "improve":
             details.append(_fmt_improve(s, dry))
         elif step_name == "brief":
+            # Two different questions, both worth printing:
+            #   1. gods_reported — how many gods got a *delivery* (digest/handoff)
+            #   2. briefs — how many per-god brief FILES were written, and how
+            #      many of those actually carried content. A written stub is not
+            #      a brief; before 2026-12-06 only marvin's file was ever
+            #      written, so this pair was permanently 1/1-or-0/1 while the
+            #      other ten gods had no brief at all.
             delivered = s.get("events_delivered", {})
             if isinstance(delivered, dict):
                 details.append(f"gods_reported={len(delivered)}")
                 total = sum(len(v) for v in delivered.values()) if delivered else 0
                 details.append(f"total_events={total}")
+            if s.get("briefs_written") is not None:
+                details.append(
+                    f"briefs={s.get('briefs_with_content', 0)}/{s.get('briefs_written', 0)}"
+                )
         elif step_name == "export":
             details.append(f"submitted={s.get('submitted',0)}")
         elif step_name == "verify":
