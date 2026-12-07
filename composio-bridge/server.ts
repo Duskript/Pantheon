@@ -35,6 +35,12 @@ dotenv.config({ override: true });
 
 const PORT = parseInt(process.env.COMPOSIO_BRIDGE_PORT || "8789", 10);
 
+// Loopback by default. The bridge has no authentication and every route can
+// mint an OAuth link or delete a grant against the project key, so binding all
+// interfaces put that on the LAN. The webui proxies to 127.0.0.1 and the
+// connect page does the same, so nothing needs a wider bind.
+const HOST = (process.env.COMPOSIO_BRIDGE_HOST || "127.0.0.1").trim();
+
 /** The project key, from the first non-empty of these names. */
 function projectKey(): string {
   return (
@@ -409,9 +415,9 @@ app.post("/execute", async (req: Request, res: Response) => {
   }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   const key = projectKey();
-  console.log(`🔌 Composio Bridge running on http://127.0.0.1:${PORT}`);
+  console.log(`🔌 Composio Bridge running on http://${HOST}:${PORT}`);
   console.log(`   key: ${key ? `${key.slice(0, 3)}… (${key.length} chars)` : "NOT SET"}`);
   console.log(`   api: ${apiBase()}`);
 });

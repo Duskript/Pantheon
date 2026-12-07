@@ -79,6 +79,67 @@ KNOWN_APPS = {
 }
 
 
+# People who share one install. Each person gets their own connected-account
+# alias, because that alias — not the toolkit — is what keeps two Gmail grants
+# apart when the assistant picks a mailbox to act in.
+PEOPLE_SPEC_HELP = "display-name:alias pairs, comma separated (e.g. Tallon:tallon,Casey:casey)"
+ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def parse_people(spec: str) -> list[tuple[str, str]]:
+    """Parse ``--people`` into ``[(display name, alias), …]``.
+
+    Validation is deliberately strict and loud: an alias is stored upstream on
+    the grant, so a typo ("casey " or "Casey") does not fail at connect time —
+    it silently creates a third identity and the second person's mail never
+    shows up.
+    """
+    people: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in (spec or "").split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if ":" not in entry:
+            raise ValueError(f"expected display:alias, got {entry!r}")
+        display, alias = (part.strip() for part in entry.split(":", 1))
+        if not display:
+            raise ValueError(f"missing display name in {entry!r}")
+        if not ALIAS_RE.match(alias):
+            raise ValueError(
+                f"alias {alias!r} must be lowercase letters, digits, - or _ and start alphanumeric")
+        if alias in seen:
+            raise ValueError(f"duplicate alias {alias!r}")
+        seen.add(alias)
+        people.append((display, alias))
+    return people
+
+
+def people_choices(people: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Normalise the page's person list; no ``--people`` means one unnamed person.
+
+    Single-person installs keep the old behaviour exactly: no alias is sent, so
+    the grant lands with whatever alias Composio defaults to.
+    """
+    return list(people) if people else [("", "")]
+
+
+def account_for(entry: dict, alias: str) -> dict | None:
+    """The connected account for one person within a service entry."""
+    accounts = entry.get("accounts")
+    if not isinstance(accounts, list):
+        return None
+    for candidate in accounts:
+        if not isinstance(candidate, dict):
+            continue
+        if alias:
+            if str(candidate.get("alias") or "").lower() == alias:
+                return candidate
+        else:
+            return candidate
+    return None
+
+
 def state_path() -> str:
     return os.path.expanduser("~/.hermes/state/composio-connect.json")
 
@@ -292,13 +353,24 @@ class Bridge:
         services = body.get("services")
         return services if isinstance(services, dict) else {}
 
-    def connect_link(self, app: str) -> tuple[str | None, str | None]:
+    def connect_link(self, app: str, alias: str = "") -> tuple[str | None, str | None]:
+        """Mint an authorization link for one app, optionally for one person.
+
+        ``alias`` is the Composio connected-account alias. Two people can hold a
+        Gmail grant in the same project; the alias is what tells them apart
+        later, so it travels with the link or the second connect silently
+        overwrites the first person's routing.
+        """
+        alias = (alias or "").strip().lower()
+        cache_key = f"{app}|{alias}"
         with self._lock:
-            hit = self._links.get(app)
+            hit = self._links.get(cache_key)
             if hit and time.time() - hit[1] < 600:
                 return hit[0], None
-        code, body = http_json(f"{self.url}/connections/connect",
-                               payload={"provider": app})
+        payload = {"provider": app}
+        if alias:
+            payload["alias"] = alias
+        code, body = http_json(f"{self.url}/connections/connect", payload=payload)
         if code == 200 and body.get("url"):
             url = body["url"]
             # Composio will happily mint a link while its own hosted page is
@@ -314,7 +386,7 @@ class Bridge:
                     f"({why}). Nothing you did — we'll send a fresh link as soon "
                     "as their side is back.")
             with self._lock:
-                self._links[app] = (url, time.time())
+                self._links[cache_key] = (url, time.time())
             return url, None
         return None, body.get("error") or f"HTTP {code}"
 
@@ -336,6 +408,7 @@ def _page(label: str, body: str, msg: str = "", bad: bool = False) -> bytes:
         margin:0; padding:28px 18px; }}
  .wrap {{ max-width:620px; margin:0 auto; }}
  h1 {{ font-size:22px; margin:0 0 4px; }}
+ h2 {{ font-size:15px; margin:24px 0 10px; color:#c8c8cf; letter-spacing:.02em; }}
  p.sub {{ color:#8a8a92; margin:0 0 22px; font-size:14px; }}
  .card {{ background:#141416; border:1px solid #2a2a30; border-radius:14px; padding:20px; margin-bottom:14px; }}
  label {{ display:block; font-size:13px; color:#c8c8cf; margin-bottom:8px; }}
@@ -392,49 +465,58 @@ def step_key_form(label: str, msg: str = "", bad: bool = False) -> bytes:
 
 
 def step_connect(bridge: Bridge, label: str, apps: list[str],
+                 people: list[tuple[str, str]] | None = None,
                  msg: str = "", bad: bool = False) -> bytes:
-    by_toolkit: dict[str, dict] = {}
-    for conn in bridge.connections():
-        slug = (conn.get("toolkit") or {}).get("slug") or conn.get("provider") or ""
-        by_toolkit[str(slug).lower()] = conn
     states = bridge.service_states()
+    sections: list[str] = []
 
-    rows = []
-    for slug in apps:
-        name, desc = KNOWN_APPS.get(slug, (slug, ""))
-        acc = by_toolkit.get(slug)
-        status = str((acc or {}).get("status") or "").upper()
-        usable = (states.get(slug) or {}).get("usable")
-        if status == "ACTIVE" and usable is False:
-            # The grant exists but Composio's Tool Router cannot use it yet.
-            pill = '<span class="pill wait">connected · needs finishing</span>'
-            action = ""
-        elif status == "ACTIVE":
-            pill = '<span class="pill ok">connected</span>'
-            action = ""
-        elif status in ("INITIATED", "INITIALIZING", "PENDING"):
-            pill = '<span class="pill wait">waiting on you</span>'
-            action = f'<a class="btn" href="/go?app={slug}">Finish signing in</a>'
-        else:
-            pill = '<span class="pill off">not connected</span>'
-            action = (f'<a class="btn" href="/go?app={slug}">'
-                      f'Connect {html.escape(name)}</a>')
-        rows.append(f"""<div class="card">
+    for display, alias in people_choices(people or []):
+        cards: list[str] = []
+        for slug in apps:
+            name, desc = KNOWN_APPS.get(slug, (slug, ""))
+            entry = states.get(slug) or {}
+            acc = account_for(entry, alias)
+            status = str((acc or {}).get("status") or "").upper()
+            usable = entry.get("usable")
+            href = f"/go?app={slug}" + (f"&amp;as={alias}" if alias else "")
+            owner = f" for {display}" if display else ""
+            if status == "ACTIVE" and usable is False:
+                pill = '<span class="pill wait">connected · needs finishing</span>'
+                action = (f'<a class="btn" href="{href}">Re-link {html.escape(name)}'
+                          f'{html.escape(owner)}</a>')
+            elif status == "ACTIVE":
+                pill = '<span class="pill ok">connected</span>'
+                action = (f'<a class="btn" href="{href}">Re-link {html.escape(name)}'
+                          f'{html.escape(owner)}</a>')
+            elif status in ("INITIATED", "INITIALIZING", "PENDING"):
+                pill = '<span class="pill wait">waiting on you</span>'
+                action = f'<a class="btn" href="{href}">Finish signing in</a>'
+            else:
+                pill = '<span class="pill off">not connected</span>'
+                action = (f'<a class="btn" href="{href}">Connect {html.escape(name)}'
+                          f'{html.escape(owner)}</a>')
+            saved = (f'<div class="desc muted">saved as <code>{html.escape(alias)}</code></div>'
+                     if alias else "")
+            cards.append(f"""<div class="card">
   <div class="row" style="padding-top:0">
     <div><div class="name">{html.escape(name)}</div>
-    <div class="desc">{html.escape(desc)}</div></div>{pill}
+    <div class="desc">{html.escape(desc)}</div>{saved}</div>{pill}
   </div>{action}
 </div>""")
+        heading = f"<h2>{html.escape(display)}</h2>" if display else ""
+        sections.append(heading + "".join(cards))
 
     health = bridge.health()
     line = (f'connection layer: composio={health.get("composio")} '
             f'key_valid={health.get("key_valid")} '
             f'connected={health.get("connections")}')
     footer = ('<p class="muted">Connected is done when the badge says connected. '
-              'You can close this tab afterwards — the assistant keeps the connection.</p>')
-    return _page(label, '<div class="card" style="padding:12px 16px"><span class="muted">'
-                        f'{html.escape(line)} · <a href="/" style="color:#c8c8cf">refresh</a>'
-                        '</span></div>' + "".join(rows) + footer, msg, bad)
+              'You can close this tab afterwards — the assistant keeps the connection. '
+              '<a href="/status.json" style="color:#c8c8cf">machine-readable status</a></p>')
+    head = ('<div class="card" style="padding:12px 16px"><span class="muted">'
+            f'{html.escape(line)} · <a href="/" style="color:#c8c8cf">refresh</a>'
+            '</span></div>')
+    return _page(label, head + "".join(sections) + footer, msg, bad)
 
 
 # ── server ───────────────────────────────────────────────────────────────────
@@ -445,6 +527,7 @@ class Handler(BaseHTTPRequestHandler):
     label: str
     apps: list[str]
     token: str
+    people: list[tuple[str, str]] = []
 
     def log_message(self, format, *args):  # noqa: A002 — base-class parameter name
         """Silence access logging, deliberately.
@@ -461,9 +544,10 @@ class Handler(BaseHTTPRequestHandler):
         supplied = (query.get("t") or [""])[0]
         return bool(supplied) and secrets.compare_digest(supplied, self.token)
 
-    def _send(self, body: bytes, code: int = 200, headers: tuple = ()) -> None:
+    def _send(self, body: bytes, code: int = 200, headers: tuple = (),
+              content_type: str = "text/html; charset=utf-8") -> None:
         self.send_response(code)
-        self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("content-type", content_type)
         self.send_header("cache-control", "no-store")
         for name, value in headers:
             self.send_header(name, value)
@@ -473,20 +557,37 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler API
         if not self._auth():
             return self._send(b"<h1>404</h1>", 404)
+        if self.path.startswith("/status.json"):
+            payload = {
+                "people": [{"name": name, "alias": alias}
+                           for name, alias in people_choices(self.people)],
+                "apps": self.apps,
+                "health": self.bridge.health(),
+                "services": self.bridge.service_states(),
+            }
+            return self._send(json.dumps(payload, indent=2).encode(), 200,
+                              content_type="application/json")
         if self.path.startswith("/go"):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             app = (query.get("app") or [""])[0]
+            alias = (query.get("as") or [""])[0].strip().lower()
+            allowed = {a for _, a in self.people if a}
             if app not in self.apps:
                 return self._send(step_connect(self.bridge, self.label, self.apps,
-                                               "Unknown app.", True))
-            url, err = self.bridge.connect_link(app)
+                                               self.people, "Unknown app.", True))
+            if alias and alias not in allowed:
+                return self._send(step_connect(self.bridge, self.label, self.apps,
+                                               self.people,
+                                               "Unknown account for that app.", True))
+            url, err = self.bridge.connect_link(app, alias)
             if not url:
                 return self._send(step_connect(self.bridge, self.label, self.apps,
+                                               self.people,
                                                err or "Could not create a sign-in link", True))
             return self._send(b"", 302, (("location", url),))
         health = self.bridge.health()
         if health.get("composio"):
-            return self._send(step_connect(self.bridge, self.label, self.apps))
+            return self._send(step_connect(self.bridge, self.label, self.apps, self.people))
         return self._send(step_key_form(self.label))
 
     def do_POST(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler API
@@ -510,6 +611,7 @@ class Handler(BaseHTTPRequestHandler):
         health = self.bridge.restart()
         if health.get("composio"):
             return self._send(step_connect(self.bridge, self.label, self.apps,
+                                           self.people,
                                            "Key saved, connection layer is live. Pick your apps."))
         return self._send(step_key_form(
             self.label,
@@ -560,6 +662,8 @@ def install_service(script_path: str, args: argparse.Namespace) -> str:
         "--label", args.label,
         "--apps", ",".join(args.apps),
     ]
+    if getattr(args, "people", None):
+        exec_args += ["--people", ",".join(f"{n}:{a}" for n, a in args.people)]
     unit_path = os.path.join(unit_dir, SERVICE_UNIT)
     with open(unit_path, "w", encoding="utf-8") as fh:
         fh.write(render_unit(exec_args, args.unit))
@@ -596,6 +700,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="print the link for the running/installed page and exit")
     parser.add_argument("--rotate-token", action="store_true",
                         help="issue a new link token (invalidates the old link)")
+    parser.add_argument("--people", default=os.environ.get("CONNECT_PEOPLE", ""),
+                        help=f"people who share this install — {PEOPLE_SPEC_HELP}. "
+                             "Each person gets their own buttons and their own "
+                             "connected-account alias.")
     return parser
 
 
@@ -615,6 +723,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                      f"Known: {', '.join(sorted(KNOWN_APPS))}")
     if not args.apps:
         parser.error("at least one app is required")
+    try:
+        args.people = parse_people(args.people)
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -694,6 +806,7 @@ def main(argv: list[str] | None = None) -> int:
     Handler.label = args.label
     Handler.apps = args.apps
     Handler.token = token
+    Handler.people = args.people
 
     servers = []
     for addr in addrs:
