@@ -466,9 +466,17 @@ def step_key_form(label: str, msg: str = "", bad: bool = False) -> bytes:
 
 def step_connect(bridge: Bridge, label: str, apps: list[str],
                  people: list[tuple[str, str]] | None = None,
-                 msg: str = "", bad: bool = False) -> bytes:
+                 msg: str = "", bad: bool = False,
+                 token: str = "") -> bytes:
     states = bridge.service_states()
     sections: list[str] = []
+    # Every link on this page points back at this server, and every path below
+    # requires the link token. A button rendered without it hands the client a
+    # bare 404 the moment they click Connect — which reads as "Google is
+    # broken" and blames the wrong party.
+    tq = f"t={html.escape(token, quote=True)}" if token else ""
+    amp_tok = f"&amp;{tq}" if tq else ""
+    qs_tok = f"?{tq}" if tq else ""
 
     for display, alias in people_choices(people or []):
         cards: list[str] = []
@@ -478,7 +486,11 @@ def step_connect(bridge: Bridge, label: str, apps: list[str],
             acc = account_for(entry, alias)
             status = str((acc or {}).get("status") or "").upper()
             usable = entry.get("usable")
-            href = f"/go?app={slug}" + (f"&amp;as={alias}" if alias else "")
+            # The link token rides along on every /go href: without it the
+            # handler answers a bare 404 and the client reports "Google is
+            # broken" when the fault is one of ours.
+            href = (f"/go?app={slug}" + (f"&amp;as={alias}" if alias else "")
+                    + amp_tok)
             owner = f" for {display}" if display else ""
             if status == "ACTIVE" and usable is False:
                 pill = '<span class="pill wait">connected · needs finishing</span>'
@@ -512,9 +524,11 @@ def step_connect(bridge: Bridge, label: str, apps: list[str],
             f'connected={health.get("connections")}')
     footer = ('<p class="muted">Connected is done when the badge says connected. '
               'You can close this tab afterwards — the assistant keeps the connection. '
-              '<a href="/status.json" style="color:#c8c8cf">machine-readable status</a></p>')
+              'If a sign-in page says the link expired or was already used, come back '
+              'to this page and click the button again — every click makes a fresh link. '
+              f'<a href="/status.json{qs_tok}" style="color:#c8c8cf">machine-readable status</a></p>')
     head = ('<div class="card" style="padding:12px 16px"><span class="muted">'
-            f'{html.escape(line)} · <a href="/" style="color:#c8c8cf">refresh</a>'
+            f'{html.escape(line)} · <a href="/{qs_tok}" style="color:#c8c8cf">refresh</a>'
             '</span></div>')
     return _page(label, head + "".join(sections) + footer, msg, bad)
 
@@ -549,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("content-type", content_type)
         self.send_header("cache-control", "no-store")
+        # The link token sits in this URL; keep it out of any Referer header
+        # handed to the third-party sign-in page we redirect to.
+        self.send_header("referrer-policy", "no-referrer")
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
@@ -574,20 +591,24 @@ class Handler(BaseHTTPRequestHandler):
             allowed = {a for _, a in self.people if a}
             if app not in self.apps:
                 return self._send(step_connect(self.bridge, self.label, self.apps,
-                                               self.people, "Unknown app.", True))
+                                               self.people, "Unknown app.", True,
+                                               token=self.token))
             if alias and alias not in allowed:
                 return self._send(step_connect(self.bridge, self.label, self.apps,
                                                self.people,
-                                               "Unknown account for that app.", True))
+                                               "Unknown account for that app.", True,
+                                               token=self.token))
             url, err = self.bridge.connect_link(app, alias)
             if not url:
                 return self._send(step_connect(self.bridge, self.label, self.apps,
                                                self.people,
-                                               err or "Could not create a sign-in link", True))
+                                               err or "Could not create a sign-in link",
+                                               True, token=self.token))
             return self._send(b"", 302, (("location", url),))
         health = self.bridge.health()
         if health.get("composio"):
-            return self._send(step_connect(self.bridge, self.label, self.apps, self.people))
+            return self._send(step_connect(self.bridge, self.label, self.apps,
+                                           self.people, token=self.token))
         return self._send(step_key_form(self.label))
 
     def do_POST(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler API
@@ -612,7 +633,8 @@ class Handler(BaseHTTPRequestHandler):
         if health.get("composio"):
             return self._send(step_connect(self.bridge, self.label, self.apps,
                                            self.people,
-                                           "Key saved, connection layer is live. Pick your apps."))
+                                           "Key saved, connection layer is live. Pick your apps.",
+                                           token=self.token))
         return self._send(step_key_form(
             self.label,
             f"Key saved but the bridge still reports: "
