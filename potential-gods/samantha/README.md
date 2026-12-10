@@ -1,7 +1,9 @@
 # Samantha — Travel Advisor Operations Manager
 
-**Client:** Erica — Travel Gems (Fora-affiliated travel advisor)
-**Status:** STAGED — document package complete, deploy pending Erica's answers
+**Client:** Erica Barrus — Travel Gems (Fora-affiliated travel advisor)
+**Status:** 🪦 **RETIRED (2026-12-09)** — Samantha is LIVE on the client VPS. This directory is a deploy artifact and rollback reference only. **Edit the live profile, not this template.**
+**Live profile:** `/home/pantheon/.hermes/profiles/samantha/` on `pantheon-travelgem` (`187.4.210.70` / tailnet `100.84.48.74`)
+**Why retired:** the running god has diverged from these placeholders; re-provisioning from here would regress the deployment.
 **Deployment:** dedicated **Hostinger VPS**, 24/7, client-owned Pantheon install
 **Persona anchor:** Samantha Jones (*Sex and the City*) — professional version
 **Version:** 0.2 (2026-10-17)

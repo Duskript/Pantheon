@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "description": "Pantheon messenger phonebook \u2014 directory of gods, their Discord home channels, roles, and the shared free-response channels. Any god may read this file to route a handoff reply back to the sender's channel. Kept in ~/pantheon/shared/ so it is readable by every god profile.",
-  "updated": "2026-11-19",
+  "updated": "2026-12-09T22:57:50.482887+00:00",
   "gods": {
     "hermes": {
       "role": "Operations Manager / messenger of the gods (main agent, this session)",
@@ -65,6 +65,13 @@
       "node": "omarchy",
       "transport": "mcp-attached",
       "note": "Attached node: shares the fleet Ichor/Athenaeum over MCP; no local Ichor fork."
+    },
+    "mercer": {
+      "role": "Sales / qualification, discovery, objection handling, close",
+      "home_channel": "1580357659532468369",
+      "discord_bot": false,
+      "provider": "opencode-go",
+      "note": "No bot token by design; #mercer-sales receives runner pickup/result posts via the Hermes bot."
     }
   },
   "shared_channels": {

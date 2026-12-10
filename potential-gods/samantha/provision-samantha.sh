@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ────────────────────────────────────────────────────────────────────
 # Samantha — Travel Advisory Operations God
-# Provisioning script v0.2
+# Provisioning script v0.2 — RETIRED 2026-12-09 (see banner below)
 #
 # Runs ON the client VPS (Hostinger), after the Pantheon/Hermes base
 # install, as the deploy user. Creates the `samantha` profile, renders
@@ -25,6 +25,13 @@
 # Flags:
 #   --dry-run   Print what would happen; write nothing.
 #   --force     Overwrite an existing samantha profile (backup taken first).
+#   --i-know-this-is-retired
+#               Proceed even though this template is RETIRED (see god.json).
+#
+# 🪦 RETIRED TEMPLATE (retired 2026-12-09). Samantha went LIVE for Travel Gem on
+#    the client VPS: /home/pantheon/.hermes/profiles/samantha on pantheon-travelgem
+#    (187.4.210.70 / tailnet 100.84.48.74). EDIT THAT PROFILE, NOT THIS DIRECTORY.
+#    This script refuses to run unless --i-know-this-is-retired is passed.
 # ────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -48,6 +55,7 @@ QUIET_START="19:00"
 QUIET_END="07:00"
 DRY_RUN=0
 FORCE=0
+ALLOW_RETIRED=0
 
 GREEN='\033[0;32m'; BLUE='\033[0;34m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 
@@ -56,7 +64,7 @@ ok()   { printf '%b\n' "  ${GREEN}✓${NC} $*"; }
 warn() { printf '%b\n' "  ${YELLOW}!${NC} $*"; }
 die()  { printf '%b\n' "${RED}✗ $*${NC}" >&2; exit 1; }
 
-usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -70,6 +78,7 @@ while [ $# -gt 0 ]; do
     --brief-time) BRIEF_TIME="$2"; shift 2 ;;
     --dry-run)    DRY_RUN=1; shift ;;
     --force)      FORCE=1; shift ;;
+    --i-know-this-is-retired) ALLOW_RETIRED=1; shift ;;
     -h|--help)    usage ;;
     *) die "Unknown argument: $1 (try --help)" ;;
   esac
@@ -112,6 +121,17 @@ run() {
   fi
 }
 
+# ── Step 0: Retired-template guard ──────────────────────────────────
+# Samantha is live on the client VPS. Provisioning from this retired template
+# would overwrite a serving god with placeholder-era config, so require an
+# explicit opt-in instead of silently allowing it.
+if [ "$ALLOW_RETIRED" -ne 1 ] && grep -q '"retired": true' "${SCRIPT_DIR}/god.json" 2>/dev/null; then
+  die "This template is RETIRED (god.json: \"retired\": true).
+   Samantha is LIVE for Travel Gem at /home/pantheon/.hermes/profiles/samantha
+   on pantheon-travelgem. Edit that profile instead of provisioning again.
+   Re-run with --i-know-this-is-retired only for a deliberate from-scratch rebuild."
+fi
+
 # ── Step 0: Safety ──────────────────────────────────────────────────
 if [ -d "$PROFILE_DIR" ] && [ "$FORCE" -ne 1 ]; then
   die "Profile ${PROFILE_DIR} already exists. Re-run with --force to overwrite (backup is taken)."
@@ -144,7 +164,8 @@ render() {
     printf '    [dry-run] render %s → %s\n' "$src" "$dst"
     return 0
   fi
-  sed -e "s|\[CLIENT_NAME\]|${CLIENT_NAME}|g" \
+  sed -e "s|\[PANTHEON_MCP_PORT\]|${PANTHEON_MCP_PORT:-8010}|g" \
+      -e "s|\[CLIENT_NAME\]|${CLIENT_NAME}|g" \
       -e "s|\[CLIENT_BUSINESS\]|${CLIENT_BUSINESS}|g" \
       -e "s|\[CLIENT_EMAIL\]|${CLIENT_EMAIL}|g" \
       -e "s|\[CLIENT_TZ\]|${CLIENT_TZ}|g" \
@@ -171,6 +192,9 @@ render "${SCRIPT_DIR}/config.yaml.template"  "${PROFILE_DIR}/config.yaml"
 ok "SOUL.md, persona.md, god.json, config.yaml rendered"
 
 if [ "$DRY_RUN" -ne 1 ]; then
+  if grep -rq "\[PANTHEON_MCP_PORT\]" "${PROFILE_DIR}/config.yaml" 2>/dev/null; then
+    die "Unfilled placeholder [PANTHEON_MCP_PORT] left in config.yaml — the profile would ship with no Ichor."
+  fi
   if grep -q "\[CLIENT_" "${PROFILE_DIR}/SOUL.md"; then
     die "Unfilled placeholder left in SOUL.md — check the render map."
   fi

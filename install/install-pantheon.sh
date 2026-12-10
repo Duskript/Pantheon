@@ -596,6 +596,39 @@ phase_10_services() {
     systemctl --user enable --now pantheon-mcp.service
     systemctl --user enable --now demeter-watcher.service
 
+    # ── Wire every profile to the core Pantheon MCP (Ichor, Athenaeum, ...) ──
+    # Starting the service is only half the job: a profile that never registers
+    # the URL has no Ichor memory and no Athenaeum tools, silently and forever.
+    # Idempotent, and it also installs the pinned `mcp` SDK into each runtime env
+    # (a profile without that package parks every MCP server at connect time).
+    local wire="$PANTHEON_HOME/pantheon-core/scripts/wire-core-mcp.py"
+    if [[ -f "$wire" ]]; then
+        if python3 "$wire" --hermes-home "$HOME/.hermes" --install-dir "$PANTHEON_HOME" \
+                --port "$PANTHEON_MCP_PORT"; then
+            ok "profiles wired to pantheon-mcp on :$PANTHEON_MCP_PORT"
+        else
+            warn "some profiles could not be wired to pantheon-mcp; re-run: python3 $wire"
+        fi
+    else
+        warn "wire-core-mcp.py missing — profiles will have no Ichor tools"
+    fi
+
+    # ── Memory provider: link + enable the ichor plugin per profile ──────────
+    # The MCP above provides ichor_store/ichor_retrieve TOOLS. The plugin is what
+    # injects recall every turn and persists on session end. Hermes scans the
+    # PROFILE plugin dir, so each profile needs its own link + memory.provider.
+    local plugins_installer="$PANTHEON_HOME/pantheon-core/scripts/install-core-plugins.py"
+    if [[ -f "$plugins_installer" ]]; then
+        if python3 "$plugins_installer" --hermes-home "$HOME/.hermes" \
+                --pantheon-home "$PANTHEON_HOME"; then
+            ok "ichor memory provider enabled per profile"
+        else
+            warn "some profiles did not get the ichor plugin; re-run: python3 $plugins_installer"
+        fi
+    else
+        warn "install-core-plugins.py missing — profiles fall back to built-in memory"
+    fi
+
     # Wait for webui on :8787 (max 30s)
     local i=0
     while (( i < 30 )); do

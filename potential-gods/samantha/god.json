@@ -22,9 +22,20 @@
     "host_agency": "Fora",
     "deployment": "dedicated-vps"
   },
-  "version": "0.1.0",
-  "status": "staged-pending-client-answers",
-  "last_updated": "2026-10-17",
+  "version": "0.3.0-retired",
+  "status": "retired",
+  "last_updated": "2026-12-09",
   "author": "Konan + Hermes",
-  "template": true
+  "template": true,
+  "retired": true,
+  "retired_at": "2026-12-09",
+  "retired_reason": "Samantha went live on the client's own VPS; this directory is a deploy artifact only. Edit the live profile, not this template.",
+  "live_deployment": {
+    "host_alias": "pantheon-travelgem",
+    "provider_ip": "187.4.210.70",
+    "tailnet_ip": "100.84.48.74",
+    "profile_dir": "/home/pantheon/.hermes/profiles/samantha (pantheon-travelgem VPS)",
+    "client": "Travel Gem (Erica Barrus)",
+    "access_record": "pantheon/shared/clients/travel-gem/vps-access.md"
+  }
 }

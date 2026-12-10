@@ -50,6 +50,15 @@ plugins:
 #   calendar, calendar.events
 # Add gmail.send only with written client approval.
 mcp_servers:
+  # ── MCP: core Pantheon (REQUIRED — do not remove) ────────────────
+  # Ichor memory, Athenaeum knowledge, god listing and skill tools arrive through
+  # this server. Without it the profile has no cross-session memory at all.
+  # wire-core-mcp.py adds this on existing installs; verify-core-mcp.py fails
+  # the install when it is missing.
+  pantheon:
+    url: http://127.0.0.1:[PANTHEON_MCP_PORT]/mcp
+    timeout: 120
+    connect_timeout: 30
   google-workspace:
     transport: stdio
     command: "[GOOGLE_MCP_BIN]"
