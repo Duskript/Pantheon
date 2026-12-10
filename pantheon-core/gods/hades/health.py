@@ -208,6 +208,18 @@ def run_health_checks() -> Dict[str, Any]:
         created = ensure_index_files(codex_dir)
         health["indexes_created"].extend(created)
 
+        # The codex ROOT needs an INDEX.md too: it is the entry point every
+        # scaffolded subdirectory links up to (`Parent: [..](../INDEX.md)`).
+        # Historically only subdirectories were checked, so a codex whose
+        # children all had stubs but whose root had no index reported
+        # "Missing INDEX: ✅" forever — a pass mark that could not fail.
+        # Live proof 2026-12-09: 8 of 42 codexes (incl. Codex-God-thoth,
+        # 9,451 files) had no root INDEX.md and every one rendered ✅.
+        # Root gaps are reported, never auto-generated: the root index is a
+        # curated entry point, not mechanical scaffolding.
+        if not (codex_dir / "INDEX.md").exists():
+            health["missing_indexes"].append(codex_dir.name)
+
         # Check for persistent gaps (subdirs without INDEX.md despite creation attempt)
         # This catches edge cases like empty dirs or permission issues
         still_missing: List[str] = []
