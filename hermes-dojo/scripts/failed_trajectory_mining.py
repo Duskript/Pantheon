@@ -49,6 +49,12 @@ CONCRETE_SIGNATURES: Tuple[re.Pattern, ...] = (
     re.compile(r"HTTP [45]\d{2}"),
     re.compile(r"\b(?:ModuleNotFoundError|ImportError|OperationalError|"
                r"AssertionError|TimeoutError|ConnectionError|ConnectError)\b"),
+    # Auth walls arrive as a 200-shaped JSON body, not an `*Error` token, so the
+    # clauses above miss them. Measured 2026-12-13: god-notify's
+    # `{"error":"Authentication required"}` burned 3+ blocker rows over 5 days
+    # and this miner reported 0 patterns throughout.
+    re.compile(r"Authentication required", re.I),
+    re.compile(r'"error"\s*:\s*"(?:[^"]*\b(?:unauthorized|forbidden|auth\w*)\b[^"]*)"', re.I),
 )
 
 # The miner's own output / sibling monitor dumps get re-ingested as tier_a
@@ -64,6 +70,29 @@ ECHO_PATTERNS: Tuple[re.Pattern, ...] = (
 )
 
 CODE_SHAPE = re.compile(r"\d+\||\{\}|\[\[|\]\]|\\n|\\u[0-9a-fA-F]{4}")
+
+# Cheap SQL hints used to pull *concrete-signature* rows out of event types the
+# miner does not normally read (reference / digest_entry / follow_up). The verbatim
+# error often survives only in a god's reference or digest row, while the in-scope
+# blocker row just says "the API path failed" -- plain prose the gate rejects.
+# Measured 2026-12-13: god-notify's auth wall lived in `reference` rows for two
+# weeks while the 7d blocker window held no corroborable row at all.
+#
+# Deliberately NARROW. A first cut also hinted on "%Error:%", "%exit code%",
+# "%HTTP 4__%" and pulled 1,352 "HTTP 403 probe" health-check rows and 84 digest
+# rows about 429s -- telemetry and prose, not failures. Recall is not worth that.
+CONCRETE_SQL_HINTS: Tuple[str, ...] = (
+    "%Authentication required%",
+)
+
+# A negative probe is a *success*: "opencode-go reachable (HTTP 403 probe, 0
+# consecutive failures)" proves the opposite of an outage. Without this guard the
+# `HTTP [45]\d{2}` signature promotes every reachability probe as a failure.
+NEGATIVE_PROBE: Tuple[re.Pattern, ...] = (
+    re.compile(r"HTTP [45]\d{2}\s+probe", re.I),
+    re.compile(r"probe[^.]{0,40}0 consecutive failures", re.I),
+    re.compile(r"\breachable\b[^.]{0,30}HTTP [45]\d{2}", re.I),
+)
 
 
 def _alpha_ratio(text: str) -> float:
@@ -97,12 +126,27 @@ def _is_prose_artifact(text: str, subject: str) -> bool:
 
 
 def _is_corroborated(ev: Dict[str, Any]) -> bool:
-    """Apply the precision gate from the prevention skill."""
+    """Apply the precision gate from the prevention skill.
+
+    Three independent traps are rejected here, each measured rather than assumed:
+
+    1. Echo — the miner's own output or a sibling monitor dump re-ingested as a
+       tier_a row. Counting it measures the dojo's exhaust, not a failure.
+    2. Negative probe — `HTTP 403 probe` from a health check means the endpoint was
+       *reachable* and answered. The `HTTP [45]\\d{2}` signature cannot tell a probe
+       apart from an outage, so it is filtered explicitly.
+    3. Bare prose — a tier_a sentence that merely uses the word "failed".
+    """
     subject = ev.get("subject") or ""
     raw = ev.get("raw_text") or ""
     text = f"{subject} {raw}"
 
     if _is_echo(text):
+        return False
+    # A deliberate negative probe proves reachability; it is not a failure event.
+    # The auth-wall check is exempted so a real wall in the same row still counts.
+    if (any(p.search(text) for p in NEGATIVE_PROBE)
+            and not re.search(r"Authentication required", text, re.I)):
         return False
     # 1. Authored by a god/manual source rather than the tier_a regex extractor.
     if (ev.get("source") or "") != "tier_a":
@@ -220,6 +264,26 @@ def find_failure_patterns(
         f"LIMIT 5000",
         (*FAILURE_EVENT_TYPES, cutoff),
     ).fetchall()
+    # Out-of-scope event types are read *only* where a cheap SQL hint says the row
+    # carries a machine-shaped error. Same corroboration gate applies afterwards,
+    # so prose in reference/digest rows still cannot become a pattern.
+    #
+    # `health_check` is excluded outright: it is ~27k rows/week of probe telemetry
+    # whose "HTTP 403 probe" lines are successes, and it floods the signature
+    # counter (measured 2026-12-13: 1,352 false occurrences from one widened pass).
+    hint_ph = " OR ".join("raw_text LIKE ?" for _ in CONCRETE_SQL_HINTS)
+    out_of_scope = conn.execute(
+        f"SELECT id, subject, raw_text, god_name, event_type, importance, created_at, source "
+        f"FROM ichor_events "
+        f"WHERE event_type NOT IN ({type_ph}, 'health_check') "
+        f"  AND created_at >= ? "
+        f"  AND ({hint_ph}) "
+        f"ORDER BY created_at DESC "
+        f"LIMIT 5000",
+        (*FAILURE_EVENT_TYPES, cutoff, *CONCRETE_SQL_HINTS),
+    ).fetchall()
+    seen_ids = {r["id"] for r in rows}
+    rows = list(rows) + [r for r in out_of_scope if r["id"] not in seen_ids]
     # Coverage check: a newest-N slice is not the window. 2026-12-06 measured
     # 1,051 in-window rows against the old LIMIT 500 -> 52% uninspected, and the
     # rows past the cap held the week's only new corroborated signature.
@@ -227,7 +291,7 @@ def find_failure_patterns(
         f"SELECT COUNT(*) FROM ichor_events "
         f"WHERE event_type IN ({type_ph}) AND created_at >= ?",
         (*FAILURE_EVENT_TYPES, cutoff),
-    ).fetchone()[0]
+    ).fetchone()[0] + len(out_of_scope)
     conn.close()
 
     text_matches: List[Dict[str, Any]] = []
@@ -235,7 +299,11 @@ def find_failure_patterns(
     for row in rows:
         rec = dict(row)
         raw = (rec["raw_text"] or "").lower()
-        if not any(kw in raw for kw in FAILURE_KEYWORDS):
+        text = f"{rec.get('subject') or ''} {rec.get('raw_text') or ''}"
+        # A concrete signature is itself sufficient evidence; the keyword list is
+        # only a cheap prefilter and misses rows that name an error without prose
+        # mood words ("Authentication required", "exit code 1").
+        if not any(kw in raw for kw in FAILURE_KEYWORDS) and not _has_concrete_signature(text):
             continue
         if raw_mode or _is_corroborated(rec):
             text_matches.append(rec)
