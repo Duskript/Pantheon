@@ -1,7 +1,7 @@
 # Doc Discipline — Drift Report
 
-**Generated:** 2026-12-15 03:01:00 MST
-**Severity counts:** 0 drift, 2 warn, 2 info
+**Generated:** 2026-12-16 03:01:23 MST
+**Severity counts:** 1 drift, 2 warn, 2 info
 
 **Skill:** `doc-discipline` (`~/pantheon/god-packages/shared-skills/doc-discipline/`)
 **Script:** `~/pantheon/scripts/doc-discipline-verify.py`
@@ -9,17 +9,25 @@
 
 ---
 
+## 🔴 DRIFT
+
+### service-down::pantheon-webui
+- **Claim:** pantheon-webui.service is active
+- **Actual:** service is not active
+- **Where:** `systemd --user`
+- **Fix:** Run `systemctl --user status pantheon-webui.service` to diagnose
+
 ## 🟡 WARN
 
 ### doc-stale::OLYMPUS_UI_STATE.md
 - **Claim:** OLYMPUS_UI_STATE.md last verified within 7 days
-- **Actual:** last verified 2026-06-11 (187 days ago)
+- **Actual:** last verified 2026-06-11 (188 days ago)
 - **Where:** `/home/konan/athenaeum/Codex-Olympus/OLYMPUS_UI_STATE.md`
 - **Fix:** Re-verify claims in the doc against current state, update the date
 
 ### doc-stale::OLYMPUS_UI_ROADMAP.md
 - **Claim:** OLYMPUS_UI_ROADMAP.md last verified within 7 days
-- **Actual:** last verified 2026-06-02 (196 days ago)
+- **Actual:** last verified 2026-06-02 (197 days ago)
 - **Where:** `/home/konan/athenaeum/Codex-Olympus/OLYMPUS_UI_ROADMAP.md`
 - **Fix:** Re-verify claims in the doc against current state, update the date
 
@@ -33,7 +41,7 @@
 
 ### bundles-stale
 - **Claim:** Compiled bundles in webui/static/assets/ are recent (within 48h)
-- **Actual:** newest bundle is 3106.3h old
+- **Actual:** newest bundle is 3130.3h old
 - **Where:** `/home/konan/pantheon/webui/static/assets`
 - **Fix:** If Olympus-UI source has uncommitted changes, build and deploy via deploy-olympus.sh
 
