@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import shlex
 import threading
 import urllib.error
@@ -176,3 +177,98 @@ def test_apps_and_label_come_from_flags(ca, tmp_path, monkeypatch):
     assert args.apps == ["gmail", "googlecalendar", "notion"]
     assert args.label == "Travel Gem"
     assert args.print_link is True
+
+
+# ── two people on one install (Tallon + Casey, 2026-12-06) ───────────────────
+# The alias is stored upstream on the grant: if it is wrong or duplicated the
+# second person's mailbox silently never appears, so it is validated here.
+
+class _FakeBridge:
+    """Minimal stand-in for the bridge: no HTTP, no Composio."""
+
+    def health(self):
+        return {"composio": True, "key_valid": True, "connections": 1}
+
+    def service_states(self):
+        return {
+            "gmail": {"usable": True, "accounts": [
+                {"id": "ca_1", "alias": "tallon", "status": "ACTIVE"},
+                {"id": "ca_2", "alias": "casey", "status": "INITIATED"},
+            ]},
+            "googlecalendar": {"usable": True, "accounts": []},
+            "notion": {"usable": False, "accounts": [
+                {"id": "ca_3", "alias": "casey", "status": "ACTIVE"},
+            ]},
+        }
+
+
+def test_two_people_render_two_sets_of_buttons(ca):
+    body = ca.step_connect(_FakeBridge(), "Tallon", ["gmail", "notion"],
+                           [("Tallon", "tallon"), ("Casey", "casey")]).decode()
+    assert "<h2>Tallon</h2>" in body and "<h2>Casey</h2>" in body
+    assert "as=tallon" in body and "as=casey" in body
+    # Tallon's Gmail is live, Casey's is mid-flight, Casey's Notion is live.
+    assert body.count("connected</span>") == 2
+    assert "waiting on you" in body
+    assert body.count('class="btn"') == 4
+
+
+def test_one_person_keeps_the_single_account_behaviour(ca):
+    """No --people must not start sending an alias nobody chose."""
+    body = ca.step_connect(_FakeBridge(), "Solo", ["gmail"], []).decode()
+    assert "as=" not in body
+    assert "/go?app=gmail" in body
+
+
+def test_every_self_link_carries_the_token(ca):
+    """Clicking a button must never land on a bare 404.
+
+    The handler requires the link token on *every* path, so a rendered href
+    without it answers ``<h1>404</h1>``. A client reads that as "Gmail is
+    broken" and the bug gets chased upstream — which is exactly what happened
+    on 2026-12-04, when the reported Google outage was this page 404ing its
+    own Connect button.
+    """
+    body = ca.step_connect(_FakeBridge(), "Solo", ["gmail", "googlecalendar"],
+                           [], token="TOK123").decode()
+    assert "/go?app=gmail&amp;t=TOK123" in body
+    assert "/status.json?t=TOK123" in body
+    assert 'href="/?t=TOK123"' in body
+    self_links = [h for h in re.findall(r'href="([^"]+)"', body)
+                  if h.startswith("/")]
+    assert self_links, "expected at least one self link"
+    missing = [h for h in self_links if "t=TOK123" not in h]
+    assert not missing, f"self links without the token 404 the client: {missing}"
+
+
+def test_people_spec_parses_and_validates(ca):
+    assert ca.parse_people("Tallon:tallon, Casey:casey") == [
+        ("Tallon", "tallon"), ("Casey", "casey")]
+    assert ca.parse_people("") == []
+    for bad in ("Tallon", "Tallon:", ":tallon", "Tallon:Tallon",
+                "Tallon:tallon,Casey:tallon", "Tallon:ta llon"):
+        with pytest.raises(ValueError):
+            ca.parse_people(bad)
+
+
+def test_people_flag_reaches_the_parsed_args(ca):
+    args = ca.parse_args(["--apps", "gmail,googlecalendar,notion",
+                          "--people", "Tallon:tallon,Casey:casey",
+                          "--print-link", "--bind", "127.0.0.1"])
+    assert args.people == [("Tallon", "tallon"), ("Casey", "casey")]
+
+
+def test_connect_link_carries_the_alias(ca, monkeypatch):
+    """The alias must reach the bridge payload, or the second grant overwrites."""
+    sent = {}
+
+    def fake_http(url, key=None, payload=None, timeout=20):
+        sent.update(payload or {})
+        return 200, {"url": "https://composio.example/auth/abc", "id": "ca_x"}
+
+    monkeypatch.setattr(ca, "http_json", fake_http)
+    monkeypatch.setattr(ca, "hosted_link_dead", lambda url, timeout=10: (False, ""))
+    bridge = ca.Bridge("http://127.0.0.1:9", "composio-bridge", "/tmp/none")
+    url, err = bridge.connect_link("gmail", "Casey")
+    assert err is None and url
+    assert sent == {"provider": "gmail", "alias": "casey"}
