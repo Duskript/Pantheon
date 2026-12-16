@@ -2503,10 +2503,16 @@ def _regenerate_context(
             return
 
         # Parse recent digest entries (### timestamp — title format)
+        # NOTE: DOTALL is needed only for the body (multi-line entries), but it also
+        # makes `.` cross newlines in the title/source groups. That let the greedy
+        # `(?: \|.*)?` swallow the whole rest of the file, so findall() returned a
+        # single match whose title came from the first entry and whose body came from
+        # the last (key:1 paired with key:4's text). Keep title/source newline-bounded
+        # and leave DOTALL to the body lookahead only.
         text = digest_path.read_text(encoding="utf-8")
         entries = re.findall(
-            r"### (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC) — (.+?)\n"
-            r"- \*\*Source:\*\* (.+?)(?: \|.*)?\n"
+            r"### (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC) — ([^\n]+?)\n"
+            r"- \*\*Source:\*\* ([^\n]+?)(?: \|[^\n]*)?\n"
             r"- (.+?)(?=\n### |\n---|\Z)",
             text,
             re.DOTALL,

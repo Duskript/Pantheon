@@ -144,6 +144,32 @@ CREATE TRIGGER IF NOT EXISTS warm_entities_fts_au AFTER UPDATE ON warm_entities 
     VALUES (new.id, new.name, new.value, coalesce(new.brief, ''), coalesce(new.outline, ''), new.category);
 END;
 
+-- Fragment guard at the SQL layer (2026-12-14). Mirrors the application-side
+-- predicate in lib/ichor/fragment_guard.py so that even a stale process or an
+-- ad-hoc writer cannot land transcript debris (`"`, ``venv` ``, `# 401 buried`,
+-- `{"output": ...}`, one-char tokens) in warm_entities. Synchronous silent skip
+-- (RAISE(IGNORE)) keeps callers from having to catch an exception.
+CREATE TRIGGER IF NOT EXISTS warm_entities_fragment_guard
+BEFORE INSERT ON warm_entities
+WHEN (
+    length(trim(coalesce(NEW.name,''))) = 0
+    OR substr(trim(NEW.name),1,1) IN ('"',"'",'`','|','#','>','~','@','$','%','^','&','*','+','=','[',']','{','}','(',')','\','/','-')
+    OR instr(NEW.name,'`') > 0
+    OR instr(NEW.name, char(10)) > 0
+    OR instr(NEW.name, char(92)||'n') > 0
+    OR instr(NEW.name,'"output"') > 0
+    OR instr(NEW.name,'exit_code') > 0
+    OR instr(NEW.name,'prompt_preview') > 0
+    OR instr(NEW.name,'Traceback (most recent call last)') > 0
+    OR (length(NEW.name) < 6 AND NEW.category NOT IN (
+        'person','concept','project','organization','tool','service','entity',
+        'file','task','document','github_repo','role','url','company','product',
+        'technology','location','system'))
+)
+BEGIN
+    SELECT RAISE(IGNORE);
+END;
+
 -- VECTOR: sqlite-vec embeddings of cold_events.raw_text
 -- Added 2026-06-20 (P5a — semantic search recovery). One 384-dim vector
 -- per event. Populated by scripts/backfill-embeddings.py for the

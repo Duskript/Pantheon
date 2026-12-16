@@ -565,12 +565,25 @@ def _write_to_pantheon(result: Dict[str, List[str]], god_name: str) -> None:
 
 
 def _write_warm_entities(field: str, items: List[str], category: str) -> None:
-    """Write a list of items to warm_entities with the given category."""
+    """Write a list of items to warm_entities with the given category.
+
+    Items are guarded by the shared fragment predicate
+    (:mod:`lib.ichor.fragment_guard`) before insert: the extraction prompt
+    asks for "short strings", but a chatty model response can still deliver
+    a markdown line, a code slice or a bare one-character token. Those pass
+    every NOT NULL check and outrank real memories in recall, so they are
+    dropped here at the write boundary rather than cleaned up later.
+    """
     if not items or not _ICHOR_DB.exists():
         return
+    from lib.ichor.fragment_guard import is_low_value_name  # noqa: PLC0415 - optional guard
     con = sqlite3.connect(_ICHOR_DB)
     try:
         for item in items:
+            # Fragment guard: reject transcript debris before it becomes a
+            # warm memory row (see module docstring above).
+            if is_low_value_name(item, category):
+                continue
             try:
                 con.execute(
                     "INSERT INTO warm_entities "
@@ -610,15 +623,29 @@ def _delete_warm_pref(name: str) -> None:
 
 
 def _write_god_skills(god_name: str, items: List[str]) -> None:
-    """Write each skill to the god's codex as a markdown file."""
+    """Write each skill to the god's codex as a markdown file.
+
+    The codex directory is resolved case-insensitively: `Codex-God-marvin`
+    and `Codex-God-Marvin` can both exist on a case-sensitive filesystem,
+    and picking the capitalised variant by default split skills and indexes
+    across two directories (merged 2026-12-14). Reuse whichever existing
+    directory matches, preferring the exact lowercase fleet convention.
+    """
     if not items:
         return
-    # Find the god's codex dir
-    codex_dir = _ATHENAEUM_ROOT / f"Codex-God-{god_name.capitalize()}"
-    if not codex_dir.exists():
-        # Fall back to the lowercase variant
-        codex_dir = _ATHENAEUM_ROOT / f"Codex-God-{god_name}"
-    if not codex_dir.exists():
+    target = f"codex-god-{god_name}".lower()
+    try:
+        candidates = [
+            p
+            for p in _ATHENAEUM_ROOT.iterdir()
+            if p.is_dir() and p.name.lower() == target
+        ]
+    except OSError:
+        candidates = []
+    codex_dir = next(
+        (p for p in candidates if p.name == f"Codex-God-{god_name}"), None
+    ) or (candidates[0] if candidates else None)
+    if codex_dir is None:
         logger.debug("no codex dir for god %s, skipping skill write", god_name)
         return
     skills_dir = codex_dir / "skills"

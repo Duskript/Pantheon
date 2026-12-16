@@ -31,6 +31,7 @@ from lib.ichor_db import (
 )
 from lib.ichor_temporal import newer_than_sql
 from lib.ichor_patterns import PATTERNS, EVENT_TYPE_META, ALL_TYPES
+from lib.ichor.fragment_guard import is_fragment_name, is_low_value_name
 
 logger = logging.getLogger("ichor_tier_a")
 
@@ -532,6 +533,38 @@ class TierAExtractor:
 
         return events
 
+    def _shadow_jev_admission(
+        self,
+        events: List[Dict],
+        session_id: str,
+        god_name: str,
+    ) -> None:
+        """Phase-1 shadow gate: record Jev's admission verdict next to the regex one.
+
+        Measurement only. The regex verdict is attached to each event as
+        ``_jev_regex_drop`` before the call and stripped afterwards, so the shadow
+        log can compute disagreement without any change to what gets stored.
+        Enable with JEV_GATE=1; a disabled gate costs one env lookup.
+        """
+        try:
+            from lib import jev_shadow  # noqa: PLC0415 - keep import cost off the disabled path
+        except Exception:
+            return
+        if not events or not jev_shadow.enabled():
+            return
+        for ev in events:
+            ev["_jev_regex_drop"] = bool(
+                ev.get("event_type") == "blocker"
+                and _is_junk_blocker(ev.get("raw_text", ""))
+            )
+        try:
+            jev_shadow.shadow_admission(
+                events, session_id=session_id, god_name=god_name, source="tier_a"
+            )
+        finally:
+            for ev in events:
+                ev.pop("_jev_regex_drop", None)
+
     def _drop_junk_blockers(self, events: List[Dict]) -> List[Dict]:
         """Drop blocker events whose raw_text is a code/tool fragment.
 
@@ -548,6 +581,27 @@ class TierAExtractor:
             kept.append(ev)
         if dropped:
             logger.debug("junk-blocker filter: dropped %d fragment(s)", dropped)
+        return kept
+
+    def _drop_fragment_events(self, events: List[Dict]) -> List[Dict]:
+        """Drop events whose subject name is transcript debris, any type.
+
+        The junk-blocker filter only guards `blocker`; the same line-slice
+        subjects (`# 401 buried`, ``venv` ``, `{"output": ...`, one-char
+        tokens) leak through follow_up / reference / commitment just as
+        well and outrank real memories in recall.
+        """
+        kept: List[Dict] = []
+        dropped = 0
+        for ev in events:
+            subject = (ev.get("subject") or "").strip()
+            event_type = str(ev.get("event_type") or "")
+            if is_low_value_name(subject, event_type):
+                dropped += 1
+                continue
+            kept.append(ev)
+        if dropped:
+            logger.debug("fragment-name filter: dropped %d fragment(s)", dropped)
         return kept
 
     # ── Store extraction results ─────────────────────────────────────────
@@ -577,7 +631,12 @@ class TierAExtractor:
         # P4d: post-extraction cleanup (merge adjacent fragments + reclassify)
         events = self._merge_adjacent_events(events)
         events = self._downgrade_noisy_blockers(events)
+        self._shadow_jev_admission(events, session_id, god_name)
         events = self._drop_junk_blockers(events)
+        # Fragment-name gate: drop transcript debris subjects (code lines,
+        # markdown headers, one-char tokens) for every event type, so warm
+        # memory stops filling with non-entities.
+        events = self._drop_fragment_events(events)
 
         return self._store_events(events, session_id, god_name)
 
@@ -602,7 +661,11 @@ class TierAExtractor:
         # P4d: post-extraction cleanup
         events = self._merge_adjacent_events(events)
         events = self._downgrade_noisy_blockers(events)
+        self._shadow_jev_admission(events, session_id, god_name)
         events = self._drop_junk_blockers(events)
+        # Fragment-name gate: same filter as extract_and_store, applied to
+        # the user+assistant segment path.
+        events = self._drop_fragment_events(events)
 
         return self._store_events(events, session_id, god_name)
 
@@ -752,6 +815,14 @@ class TierAExtractor:
             object_text = (ev.get("object") or "").strip()
             predicate = (ev.get("predicate") or "").strip()
             if not subject or confidence < CONFIDENCE_FLOOR:
+                continue
+            # Second gate (defence in depth): never let a fragment name reach
+            # warm_entities, even when a caller passes events straight to this
+            # method without going through _drop_fragment_events(). The guard
+            # rejects leading punctuation, embedded backticks/newlines and
+            # code signatures such as `{"output": ...}` or `12|`.
+            if is_low_value_name(subject, event_type):
+                logger.debug("fragment-name filter: skipped warm upsert for %r", subject[:40])
                 continue
             key = subject.lower()
             if key in seen:
