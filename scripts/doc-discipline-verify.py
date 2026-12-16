@@ -255,16 +255,22 @@ def run_verifications() -> list[dict]:
             "fix": "If Olympus-UI source has uncommitted changes, build and deploy via deploy-olympus.sh",
         })
 
-    # Check 6: pantheon-webui service is active
-    webui_active = _service_active("pantheon-webui.service")
+    # Check 6: the WebUI serving :8787 is active.
+    # 2026-12-15: the Pantheon WebUI (pantheon-webui.service) was replaced on
+    # :8787 by the upstream Hermes WebUI (hermes-webui.service — nesquena/
+    # hermes-webui) and pantheon-webui was disabled. Verifying the retired unit
+    # reported a false `service-down` drift every night; check the unit that
+    # actually serves the port.
+    webui_unit = "hermes-webui.service"
+    webui_active = _service_active(webui_unit)
     if webui_active is False:
         findings.append({
-            "id": "service-down::pantheon-webui",
+            "id": f"service-down::{webui_unit}",
             "severity": "drift",
-            "claim": "pantheon-webui.service is active",
+            "claim": f"{webui_unit} is active (Pantheon WebUI on :8787)",
             "actual": "service is not active",
             "where": "systemd --user",
-            "fix": "Run `systemctl --user status pantheon-webui.service` to diagnose",
+            "fix": f"Run `systemctl --user status {webui_unit}` to diagnose",
         })
 
     return findings
