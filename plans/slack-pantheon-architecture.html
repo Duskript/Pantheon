@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pantheon on Slack — AI-Native Architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #020617; color: #e2e8f0;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 28px 32px 40px;
+  }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .pulse { width: 10px; height: 10px; border-radius: 50%; background: #22d3ee; animation: pulse 1.8s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34,211,238,.5);} 50% { opacity:.5; box-shadow: 0 0 0 6px rgba(34,211,238,0);} }
+  h1 { font-size: 18px; font-weight: 700; margin: 0; letter-spacing: .3px; }
+  .sub { font-size: 11px; color: #94a3b8; margin-left: auto; }
+  .card-wrap {
+    border: 1px solid #1e293b; border-radius: 14px; background: #060d1f;
+    padding: 12px; margin-bottom: 20px;
+  }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { border: 1px solid #1e293b; border-radius: 12px; background: #0a1226; padding: 14px 16px; }
+  .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .card-dot.cyan { background: #22d3ee; } .card-dot.emerald { background: #34d399; } .card-dot.violet { background: #a78bfa; }
+  .card h3 { font-size: 12px; margin: 0; font-weight: 700; }
+  .card ul { margin: 0; padding-left: 14px; font-size: 10.5px; line-height: 1.75; color: #cbd5e1; }
+  footer { font-size: 10px; color: #64748b; margin-top: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="pulse"></span>
+  <h1>Pantheon on Slack — AI-Native Architecture</h1>
+  <span class="sub">Slack 2026 AI layer · Slackbot · MCP bridge · gods as Slack apps</span>
+</header>
+
+<div class="card-wrap">
+<svg width="100%" viewBox="0 0 1560 940" xmlns="http://www.w3.org/2000/svg" font-family="'JetBrains Mono', monospace">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#fb923c"/>
+    </marker>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1560" height="940" fill="#020617"/>
+  <rect x="0" y="0" width="1560" height="940" fill="url(#grid)"/>
+
+  <!-- ============ ARROWS (drawn early, behind boxes) ============ -->
+  <!-- humans -> workspace -->
+  <line x1="230" y1="470" x2="268" y2="470" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Slackbot MCP client -> Pantheon MCP (long diagonal) -->
+  <path d="M 550 470 C 760 560, 960 500, 1116 470" fill="none" stroke="#fb923c" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arrow-orange)"/>
+
+  <!-- workspace -> agents (chat surfaces to apps) -->
+  <path d="M 1080 250 C 1100 250, 1105 180, 1116 180" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)"/>
+
+  <!-- agents <-> core -->
+  <line x1="1340" y1="300" x2="1340" y2="336" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)"/>
+  <line x1="1300" y1="336" x2="1300" y2="304" stroke="#a78bfa" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+  <!-- core -> external -->
+  <line x1="1340" y1="670" x2="1340" y2="704" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- humans note to Slackbot (personal ask) -->
+  <path d="M 130 386 C 200 300, 260 220, 336 184" fill="none" stroke="#22d3ee" stroke-width="1.3" stroke-dasharray="4,4" marker-end="url(#arrow-cyan)"/>
+
+  <!-- ============ BOUNDARIES ============ -->
+  <!-- Slack workspace -->
+  <rect x="270" y="50" width="810" height="800" rx="12" fill="none" stroke="#fbbf24" stroke-opacity="0.65" stroke-width="1.4" stroke-dasharray="8,4"/>
+  <text x="290" y="76" fill="#fbbf24" font-size="11" font-weight="700" letter-spacing="1">SLACK WORKSPACE · Business+ ($15/user/mo)</text>
+
+  <!-- Pantheon agents -->
+  <rect x="1120" y="50" width="420" height="250" rx="12" fill="none" stroke="#34d399" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="8,4"/>
+  <text x="1140" y="76" fill="#34d399" font-size="11" font-weight="700" letter-spacing="1">PANTHEON AGENTS · 1 Slack app per god</text>
+
+  <!-- Pantheon core -->
+  <rect x="1120" y="336" width="420" height="334" rx="12" fill="none" stroke="#a78bfa" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="8,4"/>
+  <text x="1140" y="362" fill="#a78bfa" font-size="11" font-weight="700" letter-spacing="1">PANTHEON CORE</text>
+
+  <!-- External -->
+  <rect x="1120" y="704" width="420" height="146" rx="12" fill="none" stroke="#94a3b8" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="8,4"/>
+  <text x="1140" y="730" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1">EXTERNAL SYSTEMS</text>
+
+  <!-- ============ LEFT: HUMANS ============ -->
+  <g>
+    <rect x="30" y="390" width="200" height="160" rx="6" fill="#0f172a"/>
+    <rect x="30" y="390" width="200" height="160" rx="6" fill="rgba(30,41,59,0.55)" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="48" y="418" fill="#e2e8f0" font-size="12" font-weight="700">HUMANS &amp; CLIENTS</text>
+    <text x="48" y="442" fill="#94a3b8" font-size="9">Konan · team · clients</text>
+    <text x="48" y="460" fill="#94a3b8" font-size="9">14 members</text>
+    <text x="48" y="486" fill="#22d3ee" font-size="8.5">ask · approve · review</text>
+    <text x="48" y="504" fill="#22d3ee" font-size="8.5">Slack Connect guests</text>
+    <text x="48" y="530" fill="#64748b" font-size="8">sidebar sections = personal</text>
+  </g>
+
+  <!-- ============ SLACK WORKSPACE BOXES ============ -->
+  <!-- Row 1: AI layer -->
+  <g>
+    <rect x="300" y="94" width="248" height="82" rx="6" fill="#0f172a"/>
+    <rect x="300" y="94" width="248" height="82" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="316" y="120" fill="#e2e8f0" font-size="12" font-weight="700">Slackbot</text>
+    <text x="316" y="140" fill="#94a3b8" font-size="9">personal AI agent · permission-scoped</text>
+    <text x="316" y="158" fill="#22d3ee" font-size="8">15 msg/user/wk · 3 task runs/day (B+)</text>
+  </g>
+  <g>
+    <rect x="568" y="94" width="220" height="82" rx="6" fill="#0f172a"/>
+    <rect x="568" y="94" width="220" height="82" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="584" y="120" fill="#e2e8f0" font-size="12" font-weight="700">Slackbot Skills</text>
+    <text x="584" y="140" fill="#94a3b8" font-size="9">AI playbooks stored as canvases</text>
+    <text x="584" y="158" fill="#22d3ee" font-size="8">Dawn Patrol · Digest · Meeting Prep</text>
+  </g>
+  <g>
+    <rect x="808" y="94" width="242" height="82" rx="6" fill="#0f172a"/>
+    <rect x="808" y="94" width="242" height="82" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="824" y="120" fill="#e2e8f0" font-size="12" font-weight="700">Slackbot / Agent Tasks</text>
+    <text x="824" y="140" fill="#94a3b8" font-size="9">event + scheduled agent runs</text>
+    <text x="824" y="158" fill="#22d3ee" font-size="8">new List row → draft · weekly report</text>
+  </g>
+
+  <!-- Row 2: Surfaces -->
+  <g>
+    <rect x="300" y="204" width="170" height="76" rx="6" fill="#0f172a"/>
+    <rect x="300" y="204" width="170" height="76" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="314" y="230" fill="#e2e8f0" font-size="11" font-weight="700">#god-* channels</text>
+    <text x="314" y="250" fill="#94a3b8" font-size="9">12 god channels + ops</text>
+    <text x="314" y="266" fill="#64748b" font-size="8">threads · huddles</text>
+  </g>
+  <g>
+    <rect x="488" y="204" width="176" height="76" rx="6" fill="#0f172a"/>
+    <rect x="488" y="204" width="176" height="76" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="502" y="230" fill="#e2e8f0" font-size="11" font-weight="700">#content-pipeline</text>
+    <text x="502" y="250" fill="#94a3b8" font-size="9">#email-drafts · #jobs-pipeline</text>
+    <text x="502" y="266" fill="#64748b" font-size="8">approval cards / Block Kit</text>
+  </g>
+  <g>
+    <rect x="682" y="204" width="146" height="76" rx="6" fill="#0f172a"/>
+    <rect x="682" y="204" width="146" height="76" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="696" y="230" fill="#e2e8f0" font-size="11" font-weight="700">Slack Lists</text>
+    <text x="696" y="250" fill="#94a3b8" font-size="9">pipeline state</text>
+    <text x="696" y="266" fill="#64748b" font-size="8">replaces pinned status</text>
+  </g>
+  <g>
+    <rect x="846" y="204" width="204" height="76" rx="6" fill="#0f172a"/>
+    <rect x="846" y="204" width="204" height="76" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="860" y="230" fill="#e2e8f0" font-size="11" font-weight="700">Channel Canvas</text>
+    <text x="860" y="250" fill="#94a3b8" font-size="9">god brief · digest · spec</text>
+    <text x="860" y="266" fill="#64748b" font-size="8">living doc, not a scroll</text>
+  </g>
+
+  <!-- Row 3: Automation -->
+  <g>
+    <rect x="300" y="312" width="250" height="88" rx="6" fill="#0f172a"/>
+    <rect x="300" y="312" width="250" height="88" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="316" y="338" fill="#e2e8f0" font-size="12" font-weight="700">Workflow Builder</text>
+    <text x="316" y="358" fill="#94a3b8" font-size="9">AI Generate · start Slackbot / agent</text>
+    <text x="316" y="376" fill="#34d399" font-size="8">human approval step · audit trail</text>
+  </g>
+  <g>
+    <rect x="568" y="312" width="220" height="88" rx="6" fill="#0f172a"/>
+    <rect x="568" y="312" width="220" height="88" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="584" y="338" fill="#e2e8f0" font-size="12" font-weight="700">Slack Code channels</text>
+    <text x="584" y="358" fill="#94a3b8" font-size="9">Marvin + coding agents in the open</text>
+    <text x="584" y="376" fill="#34d399" font-size="8">Claude Code · Codex · custom agents</text>
+  </g>
+  <g>
+    <rect x="806" y="312" width="244" height="88" rx="6" fill="#0f172a"/>
+    <rect x="806" y="312" width="244" height="88" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="822" y="338" fill="#e2e8f0" font-size="12" font-weight="700">Huddles + Slack Connect</text>
+    <text x="822" y="358" fill="#94a3b8" font-size="9">voice + auto notes/recap</text>
+    <text x="822" y="376" fill="#34d399" font-size="8">client channels without a paid seat</text>
+  </g>
+
+  <!-- Row 4: MCP bridge -->
+  <g>
+    <rect x="300" y="430" width="250" height="80" rx="6" fill="#0f172a"/>
+    <rect x="300" y="430" width="250" height="80" rx="6" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5"/>
+    <text x="316" y="456" fill="#e2e8f0" font-size="12" font-weight="700">Slackbot MCP CLIENT</text>
+    <text x="316" y="476" fill="#94a3b8" font-size="9">remote MCP servers → Slackbot tools</text>
+    <text x="316" y="494" fill="#fb923c" font-size="8">manifest: mcp_servers + mcp:connect</text>
+  </g>
+  <g>
+    <rect x="568" y="430" width="222" height="80" rx="6" fill="#0f172a"/>
+    <rect x="568" y="430" width="222" height="80" rx="6" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5"/>
+    <text x="584" y="456" fill="#e2e8f0" font-size="12" font-weight="700">Slack MCP Server</text>
+    <text x="584" y="476" fill="#94a3b8" font-size="9">mcp.slack.com/mcp · OAuth</text>
+    <text x="584" y="494" fill="#fb923c" font-size="8">external AI clients ↔ Slack</text>
+  </g>
+  <g>
+    <rect x="810" y="430" width="240" height="80" rx="6" fill="#0f172a"/>
+    <rect x="810" y="430" width="240" height="80" rx="6" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5"/>
+    <text x="826" y="456" fill="#e2e8f0" font-size="12" font-weight="700">Add Agent to Slack</text>
+    <text x="826" y="476" fill="#94a3b8" font-size="9">Agent Kit · AgentExchange · CLI</text>
+    <text x="826" y="494" fill="#fb923c" font-size="8">bring Pantheon gods in natively</text>
+  </g>
+
+  <!-- Row 5: Governance -->
+  <g>
+    <rect x="300" y="548" width="360" height="88" rx="6" fill="#0f172a"/>
+    <rect x="300" y="548" width="360" height="88" rx="6" fill="rgba(136,19,55,0.4)" stroke="#fb7185" stroke-width="1.5"/>
+    <text x="316" y="574" fill="#e2e8f0" font-size="12" font-weight="700">AI guardrails</text>
+    <text x="316" y="594" fill="#94a3b8" font-size="9">respects permissions · no training on customer data</text>
+    <text x="316" y="612" fill="#fb7185" font-size="8">channel/canvas/list AI exclusions (Enterprise+ only)</text>
+  </g>
+  <g>
+    <rect x="678" y="548" width="372" height="88" rx="6" fill="#0f172a"/>
+    <rect x="678" y="548" width="372" height="88" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="694" y="574" fill="#e2e8f0" font-size="12" font-weight="700">Channel naming instead of categories</text>
+    <text x="694" y="594" fill="#94a3b8" font-size="9">#god-* · #content-pipeline · #email-drafts · #handoffs</text>
+    <text x="694" y="612" fill="#22d3ee" font-size="8">#pantheon-start canvas = directory of gods &amp; channels</text>
+  </g>
+
+  <!-- Workspace footer note -->
+  <text x="300" y="676" fill="#64748b" font-size="8.5">No forum channels · sidebar sections are per-user · fresh workspace (history not migrated; Ichor stays memory of record)</text>
+
+  <!-- ============ PANTHEON AGENTS ============ -->
+  <g>
+    <rect x="1140" y="96" width="180" height="70" rx="6" fill="#0f172a"/>
+    <rect x="1140" y="96" width="180" height="70" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1154" y="122" fill="#e2e8f0" font-size="11" font-weight="700">Hermes app</text>
+    <text x="1154" y="140" fill="#94a3b8" font-size="8.5">gateway · Slack Socket Mode</text>
+    <text x="1154" y="155" fill="#64748b" font-size="8">digest · routing · approvals</text>
+  </g>
+  <g>
+    <rect x="1338" y="96" width="180" height="70" rx="6" fill="#0f172a"/>
+    <rect x="1338" y="96" width="180" height="70" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1352" y="122" fill="#e2e8f0" font-size="11" font-weight="700">Marvin app</text>
+    <text x="1352" y="140" fill="#94a3b8" font-size="8.5">build lead · Slack Code channel</text>
+    <text x="1352" y="155" fill="#64748b" font-size="8">delegates Codex / Claude Code</text>
+  </g>
+  <g>
+    <rect x="1140" y="182" width="180" height="70" rx="6" fill="#0f172a"/>
+    <rect x="1140" y="182" width="180" height="70" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1154" y="208" fill="#e2e8f0" font-size="11" font-weight="700">Thoth app</text>
+    <text x="1154" y="226" fill="#94a3b8" font-size="8.5">research · athenaeum</text>
+    <text x="1154" y="241" fill="#64748b" font-size="8">#thoth-library canvas</text>
+  </g>
+  <g>
+    <rect x="1338" y="182" width="180" height="70" rx="6" fill="#0f172a"/>
+    <rect x="1338" y="182" width="180" height="70" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1352" y="208" fill="#e2e8f0" font-size="11" font-weight="700">+8 gods</text>
+    <text x="1352" y="226" fill="#94a3b8" font-size="8.5">Rheta · Iris · Kairos · Mercer</text>
+    <text x="1352" y="241" fill="#64748b" font-size="8">Apollo · Caduceus · Mercury</text>
+  </g>
+  <text x="1140" y="278" fill="#64748b" font-size="8">per-god xoxb + xapp tokens · user groups @hermes …</text>
+
+  <!-- ============ PANTHEON CORE ============ -->
+  <g>
+    <rect x="1140" y="382" width="180" height="80" rx="6" fill="#0f172a"/>
+    <rect x="1140" y="382" width="180" height="80" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="1154" y="408" fill="#e2e8f0" font-size="11" font-weight="700">Pantheon MCP</text>
+    <text x="1154" y="426" fill="#94a3b8" font-size="8.5">ichor · handoff · drafts</text>
+    <text x="1154" y="442" fill="#a78bfa" font-size="8">exposed over HTTPS for Slackbot</text>
+  </g>
+  <g>
+    <rect x="1338" y="382" width="180" height="80" rx="6" fill="#0f172a"/>
+    <rect x="1338" y="382" width="180" height="80" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="1352" y="408" fill="#e2e8f0" font-size="11" font-weight="700">Ichor memory</text>
+    <text x="1352" y="426" fill="#94a3b8" font-size="8.5">FTS5 · Chroma · graph</text>
+    <text x="1352" y="442" fill="#a78bfa" font-size="8">memory of record (not Slack)</text>
+  </g>
+  <g>
+    <rect x="1140" y="478" width="180" height="80" rx="6" fill="#0f172a"/>
+    <rect x="1140" y="478" width="180" height="80" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="1154" y="504" fill="#e2e8f0" font-size="11" font-weight="700">Conductor + cron</text>
+    <text x="1154" y="522" fill="#94a3b8" font-size="8.5">heartbeats · pipelines</text>
+    <text x="1154" y="538" fill="#a78bfa" font-size="8">where native Tasks don't reach</text>
+  </g>
+  <g>
+    <rect x="1338" y="478" width="180" height="80" rx="6" fill="#0f172a"/>
+    <rect x="1338" y="478" width="180" height="80" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="1352" y="504" fill="#e2e8f0" font-size="11" font-weight="700">Twenty CRM</text>
+    <text x="1352" y="522" fill="#94a3b8" font-size="8.5">contacts · deals · follow-ups</text>
+    <text x="1352" y="538" fill="#a78bfa" font-size="8">#contact-intake → record</text>
+  </g>
+  <text x="1140" y="598" fill="#64748b" font-size="8.5">Approval rule stays: no client email/DM leaves without Konan's go —</text>
+  <text x="1140" y="614" fill="#64748b" font-size="8.5">enforced as a Workflow Builder human-approval step (audit trail).</text>
+  <text x="1140" y="640" fill="#64748b" font-size="8">Cost: 14 seats × $15/mo ≈ $210/mo (annual). Free/Pro = no Slackbot agent.</text>
+
+  <!-- ============ EXTERNAL ============ -->
+  <g>
+    <rect x="1140" y="760" width="180" height="66" rx="6" fill="#0f172a"/>
+    <rect x="1140" y="760" width="180" height="66" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="1154" y="786" fill="#e2e8f0" font-size="11" font-weight="700">Email (Resend)</text>
+    <text x="1154" y="804" fill="#94a3b8" font-size="8.5">client + personal mail</text>
+  </g>
+  <g>
+    <rect x="1338" y="760" width="180" height="66" rx="6" fill="#0f172a"/>
+    <rect x="1338" y="760" width="180" height="66" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="1352" y="786" fill="#e2e8f0" font-size="11" font-weight="700">Socials + phone</text>
+    <text x="1352" y="804" fill="#94a3b8" font-size="8.5">publish via Pixel gateway</text>
+  </g>
+
+  <!-- ============ LEGEND (outside all boundaries) ============ -->
+  <g>
+    <rect x="30" y="880" width="16" height="16" rx="3" fill="rgba(8,51,68,0.4)" stroke="#22d3ee"/>
+    <text x="52" y="892" fill="#94a3b8" font-size="9">Slack surfaces / AI</text>
+    <rect x="200" y="880" width="16" height="16" rx="3" fill="rgba(6,78,59,0.4)" stroke="#34d399"/>
+    <text x="222" y="892" fill="#94a3b8" font-size="9">Automation / agents</text>
+    <rect x="390" y="880" width="16" height="16" rx="3" fill="rgba(76,29,149,0.4)" stroke="#a78bfa"/>
+    <text x="412" y="892" fill="#94a3b8" font-size="9">Pantheon core</text>
+    <rect x="540" y="880" width="16" height="16" rx="3" fill="rgba(251,146,60,0.3)" stroke="#fb923c"/>
+    <text x="562" y="892" fill="#94a3b8" font-size="9">MCP bridge</text>
+    <rect x="680" y="880" width="16" height="16" rx="3" fill="rgba(136,19,55,0.4)" stroke="#fb7185"/>
+    <text x="702" y="892" fill="#94a3b8" font-size="9">Governance</text>
+    <line x1="800" y1="888" x2="840" y2="888" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5,4"/>
+    <text x="848" y="892" fill="#94a3b8" font-size="9">flow</text>
+    <text x="1150" y="892" fill="#64748b" font-size="9">Pantheon on Slack · blueprint 2026-12-15 · Hermes</text>
+  </g>
+</svg>
+</div>
+
+<div class="cards">
+  <div class="card">
+    <div class="card-header"><div class="card-dot cyan"></div><h3>SURFACES — what people see</h3></div>
+    <ul>
+      <li>#god-* channels + threads (12 gods)</li>
+      <li>#content-pipeline, #jobs-pipeline, #email-drafts</li>
+      <li>Slack Lists = pipeline state, not pinned messages</li>
+      <li>Channel Canvas = living brief + daily digest</li>
+      <li>Huddles for voice, Slack Connect for clients</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header"><div class="card-dot cyan"></div><h3>AI LAYER — what's new vs Discord</h3></div>
+    <ul>
+      <li>Slackbot: one personal front door, cites sources</li>
+      <li>Skills: canvas playbooks (Dawn Patrol, Digest)</li>
+      <li>Tasks: scheduled + event-triggered agent runs</li>
+      <li>Workflow Builder: AI Generate + approval step</li>
+      <li>Slackbot MCP client → Pantheon MCP server</li>
+      <li>Slack Code channels for Marvin + coding agents</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header"><div class="card-dot emerald"></div><h3>BRAINS — unchanged</h3></div>
+    <ul>
+      <li>Each god = own Slack app (xoxb + xapp, Socket Mode)</li>
+      <li>Ichor remains memory of record; no history migration</li>
+      <li>Pantheon MCP exposed over HTTPS for Slackbot</li>
+      <li>Twenty CRM, Resend, Pixel phone gateway untouched</li>
+      <li>Client-comms approval as a workflow gate</li>
+      <li>Cost: ~$210/mo for 14 seats on Business+ (annual)</li>
+    </ul>
+  </div>
+</div>
+
+<footer>Sources: slack.com feature drops (Jan/Feb/Nov 2026) · promptql.io AI-native Slack guide (Oct 2026) · vantagepoint.io May 2026 admin update · slack.green Slackbot MCP client test (Oct 2026) · Slack pricing Sep–Nov 2026</footer>
+</body>
+</html>
