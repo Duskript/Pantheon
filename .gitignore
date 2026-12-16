@@ -442,3 +442,17 @@ voice/.venv/
 voice/.shim_token
 voice/__pycache__/
 voice/*.log
+
+# =============================================================================
+# Personal / client material (2026-12-16)
+# =============================================================================
+# The repo is public. These sit in the working tree for local use only:
+
+# Guest-author personal-intro project (poster builds, photos, fonts — 57 MB).
+shared/fia-intro/
+
+# Personal documents (resume, email drafts) for one person.
+shared/samantha-*
+
+# Ops key material: the public key and runbook are tracked, the private key never is.
+ops/tallon-access/tallon_ops_ed25519
