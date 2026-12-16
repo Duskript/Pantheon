@@ -48,10 +48,11 @@ from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
 
 # ── Config ───────────────────────────────────────────────────────────
-PANTHEON_DIR = os.environ.get("PANTHEON_DIR", os.path.expanduser("~/pantheon"))
-ATHENAEUM_DIR = os.environ.get("ATHENAEUM_DIR", os.path.expanduser("~/athenaeum"))
-HERMES_HOME = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
-
+# NOTE: absolute-path defaults — cron sandbox sets $HOME to profiles/thoth/home,
+# which breaks expanduser("~"). Real dirs on this host:
+PANTHEON_DIR = os.environ.get("PANTHEON_DIR", "/home/konan/pantheon")
+ATHENAEUM_DIR = os.environ.get("ATHENAEUM_DIR", "/home/konan/athenaeum")
+HERMES_HOME = os.environ.get("HERMES_HOME", "/home/konan/.hermes")
 
 def _shared_hermes_home() -> str:
     """Root Hermes home holding the SHARED Ichor event + entity graph DBs.
@@ -70,8 +71,8 @@ def _shared_hermes_home() -> str:
 
 
 SHARED_HERMES_HOME = _shared_hermes_home()
-# PRAGMA quick_check is a full scan; above this size it costs >100s and hangs
-# the briefing cron, so large DBs report "skipped" rather than being checked.
+# PRAGMA quick_check is a full scan. Above this size it costs >100s and
+# hangs the briefing cron, so large DBs report "skipped" rather than checking.
 INTEGRITY_CHECK_MAX_MB = int(os.environ.get("BRIEFING_INTEGRITY_MAX_MB", "512"))
 PROJECT_IDEAS = os.environ.get(
     "PROJECT_IDEAS_FILE",
@@ -83,6 +84,7 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
+
 
 def _sh(cmd: str, timeout: int = 15) -> str:
     """Run a shell command and return stdout, or an error marker."""
@@ -138,7 +140,32 @@ def _http_get(url: str, timeout: int = 15) -> str | None:
         return None
 
 
+def _http_get_status(url: str, timeout: int = 12) -> tuple[int, str | None]:
+    """Fetch a URL and return (status_code, text|None).
+
+    status 0 means a real transport failure (DNS/connect/timeout). An HTTP
+    error status is returned as-is so callers can distinguish "repo 404 /
+    renamed" from "network is down" instead of collapsing both to
+    "unreachable".
+    """
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Pantheon-Morning-Briefing/2.0",
+                **({"Authorization": f"token {GITHUB_TOKEN}"} if GITHUB_TOKEN else {}),
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, None
+
+
 # ── Collectors ───────────────────────────────────────────────────────
+
 
 def collect_timestamp() -> str:
     now_utc = datetime.now(timezone.utc)
@@ -169,90 +196,35 @@ def collect_hades() -> str:
         latest.stat().st_mtime, tz=timezone.utc
     ).strftime("%Y-%m-%d %H:%M UTC")
     lines = content.splitlines()
-    excerpt = [
-        line for line in lines[:120]
-        if line.startswith(("# ", "## ", "| ", "- ", "✅", "❌", "⚠️", "🔴", "🟡"))
-    ]
+    excerpt: list[str] = []
+    codex_rows = 0
+    bullets = 0
+    for line in lines[:250]:
+        if line.startswith("| ") and "Codex" in line:
+            # The per-codex file-count table runs 38+ rows and says nothing the
+            # brief needs; keep a sample plus the header.
+            codex_rows += 1
+            if codex_rows > 5:
+                continue
+        if line.startswith("- ") and (
+            ".md (last modified" in line or ".md — " in line
+        ):
+            # Stale-file inventories ("name.md (last modified: ...)", "... and
+            # 3637 more") describe the backlog, not today's state. Drop them.
+            continue
+        if line.startswith("- "):
+            bullets += 1
+            if bullets > 8:
+                continue
+        if line.startswith(("# ", "## ", "| ", "- ", "✅", "❌", "⚠️", "🔴", "🟡")):
+            excerpt.append(line)
+    if codex_rows > 5:
+        excerpt.insert(0, f"[Codex table truncated — {codex_rows} rows total]")
     if not excerpt:
         excerpt = lines[:25]
-    preview = "\n".join(excerpt[:40])
+    preview = "\n".join(excerpt[:22])
     return f"[Most recent Hades report: {latest.name} · modified {mtime}]\n{preview}"
 
-def collect_dawn_patrol() -> str:
-    """Read the most recent Thoth dawn patrol briefing.
-
-    Two filename families live in this directory and they are NOT the same
-    document:
-
-      * ``{date}--briefing.md`` — the research digest Thoth writes (10s of KB).
-        The briefing calls this the durable copy.
-      * ``{date}.md``          — the 05:00 archive step's "Pantheon State" stub
-        (1-4 KB), which took over the canonical path on 2026-09-22.
-
-    Globbing only the plain path fed this brief a 1-4 KB stub for three
-    consecutive cycles while the real digest sat beside it:
-
-        2026-09-22  2,325 B vs 88,262 B   2026-09-23  1,361 B vs 65,311 B
-        2026-09-24  3,921 B vs 69,945 B
-
-    Selection rule: the newest ``{date}--briefing.md``. The plain series is used
-    only when NO briefing file exists at all. We never step BACKWARDS from a
-    briefing to an older plain file: on any date where both exist the plain file
-    is known to be the archive stub, so an older plain file is a stale digest
-    rather than a fresh one.
-    """
-    patrol_dir = Path(ATHENAEUM_DIR) / "reports" / "dawn-patrol"
-    if not patrol_dir.exists():
-        return "[No dawn patrol directory — intelligence scan not yet set up]"
-
-    date_glob = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
-    briefings = sorted(patrol_dir.glob(f"{date_glob}--briefing.md"))
-    files = briefings or sorted(patrol_dir.glob(f"{date_glob}.md"))
-    if not files:
-        return "[No dawn patrol briefings found yet — first scan runs at midnight]"
-
-    # The stem is an ISO date, so name order IS chronological order. Sort on the
-    # name, not st_mtime: mtime is a rewrite time, not the date the report covers.
-    latest = max(files, key=lambda p: p.name)
-    content = latest.read_text().strip()
-    if not content:
-        return f"[Dawn patrol report {latest.name} is empty]"
-    mtime = datetime.fromtimestamp(
-        latest.stat().st_mtime, tz=timezone.utc
-    ).strftime("%Y-%m-%d %H:%M UTC")
-    lines = content.splitlines()
-
-    def section(title: str) -> list[str]:
-        """Extract a ``## {title}`` block (archive-report schema)."""
-        marker = f"## {title}"
-        start = next((i for i, line in enumerate(lines) if line.strip().startswith(marker)), None)
-        if start is None:
-            return []
-        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-        chunk = [line for line in lines[start:end] if line.strip()]
-        if len(chunk) > 12:
-            chunk = chunk[:12]
-        return chunk
-
-    sections: list[str] = []
-    # Archive-report schema — matches the 05:00 stub and pre-2026-09-22 files.
-    for title in ("📦 System Health", "🔍 Ichor Brief", "📰 Intel", "📨 Quarantine"):
-        chunk = section(title)
-        if chunk:
-            sections.extend(chunk)
-            sections.append("")
-    if not sections:
-        # Briefing schema. Keep EVERY heading level including ``#### ``, which is
-        # where the paper IDs live: ``"#### x".startswith("### ")`` is False, so
-        # the previous prefix tuple dropped all 14 and the prior-brief paper-ID
-        # carry-forward lost its entire input.
-        sections = [
-            line for line in lines
-            if line.startswith(("# ", "## ", "### ", "#### ", "- "))
-            or any(t in line for t in ("HIGH", "MEDIUM", "LOW", "⚠️", "❌", "✅", "🔴"))
-        ][:140]
-    preview = "\n".join(sections).strip()
-    return f"[Dawn Patrol: {latest.name} · modified {mtime}]\n{preview or content[:3000]}"
 
 def collect_triage() -> str:
     """Run athenaeum-triage.py if present."""
@@ -264,15 +236,6 @@ def collect_triage() -> str:
         return "[athenaeum-triage.py not found — skipping]"
     out = _sh(f"python3 {script}", timeout=60)
     return out if out else "[athenaeum-triage: no output]"
-
-
-def collect_project_ideas() -> str:
-    """Snapshot of project-ideas.md (truncated for brevity)."""
-    c = _read(PROJECT_IDEAS)
-    if not c:
-        return "[No project ideas file — skipping]"
-    # Keep only the first 2000 chars — the agent can read more if needed
-    return c[:2000] + ("\n\n[... truncated — full file available]" if len(c) > 2000 else "")
 
 
 def collect_memory_pipeline_health() -> str:
@@ -367,14 +330,12 @@ def collect_overnight_inbox() -> str:
             events_db = Path(ATHENAEUM_DIR) / "ichor.db"
         if not events_db.exists():
             return "[Ichor events DB not found — skipping overnight inbox]"
-        # 14h lookback, with BOTH sides normalised.
-        #
-        # `created_at` holds four shapes -- space (SQLite DEFAULT), ISO-Z,
-        # aware ISO, naive ISO -- and comparing the raw column to a
-        # differently-shaped literal is only correct down to the DAY. This
-        # query used a naive-'T' cutoff, so every space-shaped row written
-        # after the boundary on the boundary day was silently dropped from
-        # the overnight inbox. See lib/ichor_temporal.CREATED_AT_SHAPES.
+        # BOTH sides normalised: `created_at` holds four shapes (space,
+        # ISO-Z, aware ISO, naive ISO) and a raw comparison against a
+        # differently-shaped literal is only correct to the DAY -- at offset
+        # 10 ' ' (0x20) < 'T' (0x54). This lookback used a naive-'T' cutoff,
+        # so space-shaped rows written after the boundary on the boundary
+        # day were silently dropped from the overnight inbox.
         with sqlite3.connect(str(events_db)) as conn:
             rows = conn.execute(
                 """
@@ -385,19 +346,45 @@ def collect_overnight_inbox() -> str:
                       'blocker', 'commitment', 'decision',
                       'digest_entry'
                   )
+                  -- 'default' is the operator session's own extract stream, not a
+                  -- god reporting in. It produced 25 mid-sentence fragments of
+                  -- the live conversation on the first v3 run, which read as
+                  -- blockers and would have poisoned the brief.
+                  AND god_name NOT IN ('default', 'hermes')
                 ORDER BY created_at DESC
-                LIMIT 25
+                LIMIT 60
                 """
             ).fetchall()
         if not rows:
             return "[No overnight inbox messages — quiet night]"
+        seen: set[str] = set()
         lines = []
         for god, etype, subject, ts in rows:
+            text = re.sub(r"\s+", " ", str(subject or "")).strip()
+            # Extracted events are often code fragments ("\\"unknown\\"\\n
+            # details[\\"git_branch\\"] = ..."). Require prose: enough words, no
+            # escaped JSON, no assignment statements, mostly letters.
+            words = text.split()
+            letters = sum(ch.isalpha() or ch.isspace() for ch in text)
+            if (
+                len(text) < 60
+                or len(words) < 8
+                or text[:1].islower()
+                or "\\" in text
+                or "=" in text
+                or "`" in text
+                or letters < len(text) * 0.72
+            ):
+                continue
+            key = text.lower()[:60]
+            if key in seen:
+                continue
+            seen.add(key)
             t = ts[:16].replace("T", " ") + " UTC"
-            lines.append(
-                f"- [{t}] **{god}** ({etype}): {subject[:120]}"
-            )
-        return "\n".join(lines)
+            lines.append(f"- [{t}] **{god}** ({etype}): {text[:160]}")
+            if len(lines) >= 12:
+                break
+        return "\n".join(lines) or "[No substantive overnight messages — quiet night]"
     except Exception as e:
         return f"[Overnight inbox error: {type(e).__name__}: {e}]"
 
@@ -419,14 +406,22 @@ def collect_hermes_dojo() -> str:
         if out_dir.exists():
             latest = _read_latest("*.md", out_dir)
             if latest:
-                lines = latest.splitlines()
+                # A cron output file starts with the injected skill prompt, so
+                # grepping headings across the whole file returned "## Prompt" /
+                # "## Canonical paths" instead of any result. Only the text after
+                # the LAST "## Response" marker is the run's actual answer.
+                body = latest
+                if "## Response" in latest:
+                    body = latest.rsplit("## Response", 1)[1]
+                lines = [l for l in body.splitlines() if l.strip()]
                 key = [l for l in lines if any(
                     t in l for t in (
-                        "## ", "✅", "❌", "⚠️", "Skills", "Issues",
-                        "Patches", "Result", "Score",
+                        "✅", "❌", "⚠️", "Skills", "Issues", "Patches",
+                        "Result", "Score", "block", "tool success",
                     )
                 )]
-                return "\n".join(key[:30]) if key else latest[:1500]
+                preview = "\n".join(key[:25]) if key else "\n".join(lines[:25])
+                return preview[:1800] or "[Hermes Dojo report is empty]"
     return "[No Hermes Dojo report found — first run may not have happened yet]"
 
 
@@ -483,77 +478,6 @@ def collect_ichor_forge() -> str:
     return prefix + ("\n".join(key[:40]) if key else latest[:1500])
 
 
-def collect_prospect_reminder() -> str:
-    """TheoForge prospect pipeline status + distribution reminders."""
-    candidates = [
-        Path(PANTHEON_DIR) / "theoforge" / "prospects.md",
-        Path(ATHENAEUM_DIR) / "Codex-TheoForge" / "prospects.md",
-        Path(PANTHEON_DIR) / "project-ideas.md",
-    ]
-    for path in candidates:
-        if path.exists():
-            content = _read(path)
-            if content:
-                # Pull only the first 1500 chars — the agent can read more
-                return content[:1500] + ("\n\n[... truncated]" if len(content) > 1500 else "")
-    return "[No TheoForge prospect file found]"
-
-
-def collect_github_stars() -> str:
-    """Total stars across known Pantheon repos."""
-    repos = [
-        ("Pantheon", "MiniMax-AI/Pantheon"),
-        ("Hermes Agent", "NousResearch/hermes-agent"),
-        ("TheoForge", "theoforgehq/theoforge"),
-        ("Ichor", "pantheon-ai/ichor"),
-    ]
-    lines = []
-    total = 0
-    for label, slug in repos:
-        url = f"https://api.github.com/repos/{slug}"
-        data = _http_get(url, timeout=10)
-        if not data:
-            lines.append(f"- **{label}** (`{slug}`): [API unreachable]")
-            continue
-        try:
-            body = json.loads(data)
-            stars = body.get("stargazers_count", 0)
-            forks = body.get("forks_count", 0)
-            total += stars
-            lines.append(f"- **{label}** (`{slug}`): ★{stars:,}  ·  ⑂{forks:,}")
-        except (json.JSONDecodeError, KeyError):
-            lines.append(f"- **{label}** (`{slug}`): [parse error]")
-    lines.append(f"\n**Total across Pantheon-owned repos: ★{total:,}**")
-    return "\n".join(lines)
-
-
-def collect_hermes_subreddit() -> str:
-    """Top threads from the Hermes Agent subreddit (r/HermesAgent or r/NousResearch)."""
-    # Try a few known subreddit names
-    for sub in ("HermesAgent", "NousResearch", "LocalLLaMA"):
-        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=5"
-        data = _http_get(url, timeout=10)
-        if data:
-            try:
-                body = json.loads(data)
-                posts = body.get("data", {}).get("children", [])
-                if posts:
-                    lines = [f"**Top of r/{sub} (past 24h):**"]
-                    for p in posts:
-                        d = p.get("data", {})
-                        title = d.get("title", "?")
-                        score = d.get("score", 0)
-                        comments = d.get("num_comments", 0)
-                        permalink = d.get("permalink", "")
-                        lines.append(
-                            f"- [{score}▲ {comments}💬] {title}\n  https://reddit.com{permalink}"
-                        )
-                    return "\n".join(lines)
-            except (json.JSONDecodeError, KeyError):
-                continue
-    return "[Reddit API blocked or no results — fallback to web search not implemented in script]"
-
-
 def collect_update_check() -> str:
     """Hermes version + any available update."""
     ver = _sh("hermes --version 2>/dev/null || echo unknown")
@@ -606,6 +530,508 @@ COLLECTORS: list[tuple[str, str]] = [
     ("GITHUB_STARS", "collect_github_stars"),
     ("HERMES_AGENT_SUBREDDIT", "collect_hermes_subreddit"),
     ("PROJECT_IDEAS", "collect_project_ideas"),
+    ("HERMES_UPDATE", "collect_update_check"),
+    ("GIT_STATUS", "collect_git_status"),
+]
+
+
+# ── TheoForge operating picture (Twenty CRM + Google) ────────────────
+# Not `_sh`-based: these calls must distinguish "empty" from "failed", and the
+# Composio CLI spills large payloads to disk instead of stdout.
+
+COMPOSIO_BIN = os.environ.get("COMPOSIO_BIN", "/home/konan/.local/bin/composio")
+# Pinned deliberately: other Gmail connections on this host belong to the legacy
+# the.hermes.cruz address, so an unpinned call reads whichever account sorts
+# first and the brief reports the wrong mailbox with total confidence.
+KONAN_GMAIL_ACCOUNT = os.environ.get("BRIEFING_GMAIL_ACCOUNT", "ca_HpNmlLhekp9e")
+# Business mailbox: reception for konan@theoforgesolutions.com (Composio alias
+# `hermes-cruz`, the.hermes.cruz@gmail.com). Client replies land here, not in
+# konan.rudolph — a brief that reads only the personal box reports "no client
+# mail" while a client reply sits unread in this one.
+BUSINESS_GMAIL_ACCOUNT = os.environ.get("BRIEFING_BUSINESS_GMAIL_ACCOUNT", "hermes-cruz")
+MY_TASKS_LIST_TITLE = os.environ.get("BRIEFING_TASK_LIST", "My Tasks")
+LOCAL_TZ = os.environ.get("BRIEFING_TZ", "America/Boise")
+
+# Filled by collect_clients(), read by collect_inbox_mail() so client mail can be
+# separated from the rest of the inbox without a second CRM round-trip.
+_CLIENT_MATCH: dict[str, set[str]] = {"emails": set(), "domains": set()}
+
+
+def _env(key: str, default: str = "") -> str:
+    """Read an env var, falling back to the shared ``~/.hermes/.env``."""
+    val = os.environ.get(key)
+    if val:
+        return val
+    for path in (
+        os.path.join(SHARED_HERMES_HOME, ".env"),
+        os.path.join(HERMES_HOME, ".env"),
+    ):
+        try:
+            with open(path) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith(key + "="):
+                        return line.split("=", 1)[1].strip().strip('"').strip("'")
+        except OSError:
+            continue
+    return default
+
+
+def _composio(
+    slug: str, payload: dict, account: str | None = None, timeout: int = 150
+) -> dict | None:
+    """Call a Composio tool and return its ``data`` dict, or None on failure.
+
+    Two CLI behaviours, both verified live, that silently corrupt a briefing:
+
+      * large results are NOT returned inline — the CLI writes them to disk and
+        prints ``{"storedInFile": true, "outputFilePath": ...}``. Parsing only
+        stdout reports "no mail / no events" for a mailbox that is full.
+      * ``--account`` is required when several accounts are connected to the
+        same toolkit, or the wrong mailbox/calendar is read.
+    """
+    cmd = [COMPOSIO_BIN, "execute", slug]
+    if account:
+        cmd += ["--account", account]
+    cmd += ["-d", json.dumps(payload)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    raw = (r.stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        out = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not out.get("successful", True):
+        return None
+    if out.get("storedInFile"):
+        try:
+            with open(out.get("outputFilePath") or "") as fh:
+                out = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return None
+    data = out.get("data")
+    return data if isinstance(data, dict) else None
+
+
+def _twenty(query: str, variables: dict | None = None, timeout: int = 25) -> dict | None:
+    """POST a GraphQL query to the self-hosted Twenty CRM.
+
+    Returns ``{"__error__": ...}`` for transport/auth/GraphQL failures instead of
+    None: a CRM that is down must read as "unavailable" in the brief, never as
+    "no clients", which is the one failure mode that would quietly blank the
+    whole top half of the report.
+    """
+    base = _env("TWENTY_BASE_URL")
+    key = _env("TWENTY_API_KEY")
+    if not base or not key:
+        return {"__error__": "TWENTY_BASE_URL / TWENTY_API_KEY not set"}
+    body = json.dumps({"query": query, "variables": variables or {}}).encode()
+    req = urllib.request.Request(
+        base.rstrip("/") + "/graphql",
+        data=body,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        return {"__error__": f"HTTP {exc.code}"}
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return {"__error__": f"{type(exc).__name__}"}
+    if payload.get("errors"):
+        first = payload["errors"][0]
+        return {"__error__": str(first.get("message", "graphql error"))[:200]}
+    return payload.get("data") or {}
+
+
+def collect_strategic_goals() -> str:
+    """Active strategic goals (top 5 by priority) from the shared Ichor DB."""
+    db = Path(SHARED_HERMES_HOME) / "ichor.db"
+    if not db.exists():
+        db = Path(HERMES_HOME) / "ichor.db"
+    if not db.exists():
+        return "[Ichor goal DB not found — skipping strategic alignment]"
+    try:
+        import sqlite3
+
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            rows = conn.execute(
+                "SELECT title, description, priority, target_date "
+                "FROM strategic_goals WHERE status='active' "
+                "ORDER BY priority DESC, id LIMIT 5"
+            ).fetchall()
+    except (sqlite3.Error, OSError) as exc:
+        return f"[strategic goals unavailable: {type(exc).__name__}]"
+    if not rows:
+        return "[No active strategic goals recorded]"
+    out = []
+    for title, desc, prio, target in rows:
+        first = re.split(r"(?<=\.)\s", (desc or "").strip())[0]
+        if len(first) > 220:
+            first = first[:220] + "…"
+        due = f" · target {target}" if target else ""
+        out.append(f"- (p{prio}) {title}{due} — {first}")
+    return "\n".join(out)
+
+
+def _gather_edges(data: dict | None, key: str) -> list[dict]:
+    """Pull ``data[key].edges[].node`` out of a Twenty GraphQL result."""
+    if not data or "__error__" in data:
+        return []
+    block = data.get(key) or {}
+    return [e.get("node", {}) for e in (block.get("edges") or [])]
+
+
+def _money(amount: dict | None) -> str:
+    """Render Twenty's amountMicros/currencyCode pair."""
+    if not amount:
+        return ""
+    # Twenty returns {"amountMicros": None, "currencyCode": "USD"} for a deal with
+    # no amount set; rendering that produced "None USD" in the first live run.
+    micros = amount.get("amountMicros")
+    if micros in (None, ""):
+        return ""
+    code = amount.get("currencyCode") or "USD"
+    try:
+        return f"${int(micros) / 1_000_000:,.2f} {code}"
+    except (TypeError, ValueError):
+        return f"{micros} {code}"
+
+
+CLIENTS_QUERY = """
+query {
+  companies(first: 25) {
+    edges { node {
+      id
+      name
+      domainName { primaryLinkUrl }
+      people(first: 8) { edges { node {
+        name { firstName lastName }
+        emails { primaryEmail }
+        jobTitle
+        relationshipType
+        source
+        metOn
+      } } }
+      opportunities(first: 5) { edges { node {
+        name
+        stage
+        closeDate
+        amount { amountMicros currencyCode }
+      } } }
+      taskTargets(first: 20) { edges { node { task {
+        title
+        dueAt
+        status
+      } } } }
+      noteTargets(first: 2) { edges { node { note {
+        title
+        bodyV2 { markdown }
+      } } } }
+    } }
+  }
+}
+"""
+
+
+def collect_clients() -> str:
+    """Clients and pipeline from Twenty — deal state, open work, last note."""
+    data = _twenty(CLIENTS_QUERY)
+    if data is None or "__error__" in (data or {}):
+        reason = (data or {}).get("__error__", "no response")
+        return f"[Twenty CRM unavailable: {reason}]"
+    companies = _gather_edges(data, "companies")
+    if not companies:
+        return "[Twenty CRM reachable but holds no companies — seed the roster]"
+
+    clients: list[str] = []
+    pipeline: list[str] = []
+    directory: list[str] = []
+    for co in companies:
+        name = (co.get("name") or "(unnamed)").strip()
+        domain = ((co.get("domainName") or {}).get("primaryLinkUrl") or "").strip()
+        people = _gather_edges(co, "people")
+        opps = _gather_edges(co, "opportunities")
+        tasks = [t.get("task") or {} for t in _gather_edges(co, "taskTargets")]
+        notes = [n.get("note") or {} for n in _gather_edges(co, "noteTargets")]
+
+        # A company with no opportunity at all is a directory entry (a card picked up
+        # at a networking event), not a client and not pipeline. Counting it in either
+        # bucket inflates the pipeline and turns its newsletters into "client mail".
+        is_directory = not opps
+
+        if not is_directory:
+            for person in people:
+                for addr in ((person.get("emails") or {}).get("primaryEmail"),):
+                    if addr:
+                        _CLIENT_MATCH["emails"].add(addr.lower())
+            if domain:
+                _CLIENT_MATCH["domains"].add(re.sub(r"^https?://(www\.)?", "", domain).strip("/").lower())
+
+        # A company with nothing but a NEW-stage deal is a prospect, not a client.
+        signed = [o for o in opps if (o.get("stage") or "") in ("MEETING", "PROPOSAL", "CUSTOMER")]
+        line = [f"**{name}**" + (f" — {domain}" if domain else "")]
+        contact_bits = []
+        for person in people:
+            nm = person.get("name") or {}
+            full = " ".join(x for x in (nm.get("firstName"), nm.get("lastName")) if x) or "(unnamed)"
+            email = (person.get("emails") or {}).get("primaryEmail")
+            role = person.get("jobTitle")
+            contact_bits.append(
+                full + (f" <{email}>" if email else "") + (f" ({role})" if role else "")
+            )
+        if contact_bits:
+            line.append("  contact: " + " · ".join(contact_bits))
+        for opp in opps:
+            bits = [f"deal: {opp.get('stage') or '?'} — {opp.get('name') or ''}".rstrip(" —")]
+            amount = _money(opp.get("amount"))
+            if amount:
+                bits.append(amount)
+            if opp.get("closeDate"):
+                bits.append("close " + str(opp["closeDate"])[:10])
+            line.append("  " + " · ".join(bits))
+        open_work = [t for t in tasks if (t.get("status") or "TODO") != "DONE"]
+        for task in open_work:
+            due = f" due {str(task['dueAt'])[:10]}" if task.get("dueAt") else ""
+            line.append(f"  open work: [{task.get('status') or 'TODO'}{due}] {task.get('title') or '?'}")
+        if is_directory:
+            origins = sorted(
+                {
+                    (person.get("source") or "").strip()
+                    for person in people
+                    if (person.get("source") or "").strip()
+                }
+            )
+            if origins:
+                line.append("  met via: " + " · ".join(origins))
+            directory.append("\n".join(line))
+            continue
+        if notes:
+            body = re.sub(r"\s+", " ", (notes[0].get("bodyV2") or {}).get("markdown") or "").strip()
+            line.append(f"  latest note: {notes[0].get('title') or ''} — {body[:400]}")
+        (clients if signed else pipeline).append("\n".join(line))
+
+    out = ["## Clients"]
+    out.extend(clients or ["(none with an active deal)"])
+    out.append("")
+    out.append("## Pipeline / follow-ups (no active deal yet)")
+    out.extend(pipeline or ["(empty)"])
+    if directory:
+        # Kept last and compact: a growing directory must not crowd the deal picture.
+        out.append("")
+        out.append(f"## Directory (met, no deal yet — {len(directory)})")
+        out.extend(directory)
+    return "\n".join(out)
+
+
+def collect_my_tasks() -> str:
+    """Open items in Google Tasks 'My Tasks' — Konan's own actions only."""
+    lists = _composio("GOOGLETASKS_LIST_TASK_LISTS", {})
+    if lists is None:
+        return "[Google Tasks unavailable — check the Composio connection]"
+    items = lists.get("items") or lists.get("taskLists") or []
+    target = next(
+        (
+            l
+            for l in items
+            if (l.get("title") or "").strip().lower() == MY_TASKS_LIST_TITLE.lower()
+        ),
+        None,
+    )
+    if target is None:
+        names = ", ".join((l.get("title") or "?") for l in items) or "(no lists)"
+        return f"[Task list '{MY_TASKS_LIST_TITLE}' not found — lists: {names}]"
+    data = _composio("GOOGLETASKS_LIST_TASKS", {"tasklist_id": target.get("id")})
+    if data is None:
+        return "[Google Tasks list read failed]"
+    tasks = data.get("items") or data.get("tasks") or []
+    # `showCompleted: false` returned ZERO rows on 2026-12-06 while a task
+    # existed, so filter here rather than trusting the API flag.
+    open_items = [t for t in tasks if (t.get("status") or "needsAction") != "completed"]
+    if not open_items:
+        return "No open items."
+    out = []
+    for task in open_items:
+        line = f"- {task.get('title') or '(untitled)'}"
+        if task.get("due"):
+            line += f" · due {str(task['due'])[:10]}"
+        note = re.sub(r"\s+", " ", (task.get("notes") or "")).strip()
+        if note:
+            line += f"\n    notes: {note[:260]}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def _fmt_when(node: dict, tz) -> str:
+    """Render a Google Calendar start/end node as a local time string."""
+    raw = (node or {}).get("dateTime")
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if tz is not None:
+                dt = dt.astimezone(tz)
+            return dt.strftime("%a %d %b %H:%M")
+        except ValueError:
+            return raw
+    return f"{(node or {}).get('date') or '?'} (all day)"
+
+
+def collect_calendar() -> str:
+    """Google Calendar, now-6h .. now+36h, local time."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(LOCAL_TZ)
+    except Exception:
+        tz = None
+    now = datetime.now(tz) if tz is not None else datetime.now(timezone.utc)
+    data = _composio(
+        "GOOGLECALENDAR_EVENTS_LIST",
+        {
+            "calendarId": "primary",
+            "timeMin": (now - timedelta(hours=6)).isoformat(),
+            "timeMax": (now + timedelta(hours=36)).isoformat(),
+            "singleEvents": True,
+            "orderBy": "startTime",
+            "maxResults": 25,
+        },
+    )
+    if data is None:
+        return "[Google Calendar unavailable — check the Composio connection]"
+    events = data.get("items") or []
+    if not events:
+        return f"[No events from now-6h to now+36h ({LOCAL_TZ})]"
+    out = []
+    for ev in events:
+        summary = ev.get("summary") or "(no title)"
+        start, end = _fmt_when(ev.get("start") or {}, tz), _fmt_when(ev.get("end") or {}, tz)
+        when = start if start == end else f"{start} → {end.split(' ')[-1]}"
+        extra = []
+        if ev.get("location"):
+            extra.append(str(ev["location"])[:80])
+        attendees = ev.get("attendees") or []
+        if attendees:
+            names = [
+                (a.get("email") or "").split("@")[0]
+                for a in attendees[:4]
+                if not a.get("self")
+            ]
+            if names:
+                extra.append("with " + ", ".join(names))
+        out.append(f"- {when} — {summary}" + (f" ({'; '.join(extra)})" if extra else ""))
+    return "\n".join(out)
+
+
+def _sender_address(msg: dict) -> str:
+    raw = msg.get("sender") or msg.get("from") or ""
+    m = re.search(r"[\w.+-]+@[\w.-]+", str(raw))
+    return m.group(0).lower() if m else ""
+
+
+def collect_inbox_mail() -> str:
+    """Last 5 days across personal + business Gmail, split client mail vs rest.
+
+    Client replies arrive at konan@theoforgesolutions.com, which forwards to the
+    business box (`hermes-cruz`); the personal box (konan.rudolph) holds bulk
+    noise. Scanning only the personal box made the brief report "no client mail"
+    while a client reply sat unread in the business one. Client mail is therefore
+    the union of both boxes; the rest-of-inbox list stays personal-only so it
+    remains readable.
+    """
+    query = "newer_than:5d -category:promotions -category:social -in:spam -in:trash"
+    boxes = [
+        ("personal", KONAN_GMAIL_ACCOUNT, 25, True),
+        ("business", BUSINESS_GMAIL_ACCOUNT, 50, False),
+    ]
+    errors: list[str] = []
+    client_mail: list[tuple[str, str]] = []
+    other_mail: list[tuple[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    total = 0
+    for label, account, limit, keep_rest in boxes:
+        data = _composio(
+            "GMAIL_FETCH_EMAILS",
+            {"query": query, "max_results": limit},
+            account=account,
+        )
+        if data is None:
+            errors.append(f"{label} ({account})")
+            continue
+        messages = data.get("messages") or data.get("emails") or []
+        total += len(messages)
+        for msg in messages:
+            addr = _sender_address(msg)
+            domain = addr.split("@")[-1] if "@" in addr else ""
+            is_client = addr in _CLIENT_MATCH["emails"] or any(
+                domain and (domain == d or domain.endswith("." + d))
+                for d in _CLIENT_MATCH["domains"]
+            )
+            stamp = str(msg.get("messageTimestamp") or "")
+            key = (addr, str(msg.get("subject") or ""), stamp[:10])
+            if key in seen:
+                continue
+            labels = msg.get("labelIds") or []
+            flagged = "UNREAD" if "UNREAD" in labels else "read"
+            line = (
+                f"- {stamp[:10]} · "
+                f"{str(msg.get('sender') or '')[:70]} · "
+                f"\"{str(msg.get('subject') or '(no subject)')[:90]}\" · {flagged}"
+            )
+            # `preview` is a dict ({body, subject, ...}), not a string — str() on it
+            # dumped raw Python repr into the brief on the first live run.
+            raw_preview = msg.get("preview")
+            if isinstance(raw_preview, dict):
+                raw_preview = raw_preview.get("body") or raw_preview.get("subject") or ""
+            preview = re.sub(r"\s+", " ", str(raw_preview or "")).strip()
+            if preview:
+                line += f"\n    {preview[:220]}"
+            if is_client:
+                seen.add(key)
+                client_mail.append((stamp, line))
+            elif keep_rest:
+                seen.add(key)
+                other_mail.append((stamp, line))
+
+    if total == 0 and not errors:
+        return "[Inbox empty for the last 5 days]"
+    if total == 0 and errors:
+        return "[Gmail unavailable — check the Composio connection for: " + ", ".join(errors) + "]"
+
+    client_mail.sort(key=lambda item: item[0], reverse=True)
+    other_mail.sort(key=lambda item: item[0], reverse=True)
+    out = ["## Client mail (act on these)"]
+    if errors:
+        # A failed mailbox must read as failed, never as "no client mail".
+        out.append("[Gmail unavailable for: " + ", ".join(errors) + " — client mail may be missing]")
+    out.extend([line for _, line in client_mail] or ["(none in the last 5 days)"])
+    out.append("")
+    out.append(f"## Rest of inbox ({len(other_mail)} items, last 5 days — titles only)")
+    out.extend([line for _, line in other_mail[:8]] or ["(none)"])
+    return "\n".join(out)
+
+
+# ── Main ─────────────────────────────────────────────────────────────
+
+# Collector registry — order = output order. The cron prompt lists these sections
+# in the same order, so the LLM can locate them predictably. CLIENTS must run
+# before INBOX_MAIL: it fills the client address cache the mail split reads.
+COLLECTORS: list[tuple[str, str]] = [
+    ("TIMESTAMP", "collect_timestamp"),
+    ("STRATEGIC_GOALS", "collect_strategic_goals"),
+    ("CLIENTS", "collect_clients"),
+    ("MY_TASKS", "collect_my_tasks"),
+    ("CALENDAR", "collect_calendar"),
+    ("INBOX_MAIL", "collect_inbox_mail"),
+    ("OVERNIGHT_INBOX", "collect_overnight_inbox"),
+    ("MEMORY_PIPELINE_HEALTH", "collect_memory_pipeline_health"),
+    ("ATHENAEUM_TRIAGE", "collect_triage"),
+    ("HERMES_DOJO_REPORT", "collect_hermes_dojo"),
+    ("ICHOR_FORGE_REPORT", "collect_ichor_forge"),
+    ("HADES_REPORT", "collect_hades"),
     ("HERMES_UPDATE", "collect_update_check"),
     ("GIT_STATUS", "collect_git_status"),
 ]
