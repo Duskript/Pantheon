@@ -60,18 +60,24 @@ class HadesReport:
         corresponding phase produced output. Empty phases don't show —
         keeps the report tight when most things are fine.
         """
+        # NOTE (P4a): the old "Embedded" column read `info["embedded"]`, a
+        # key `health.run_health_checks()` has never populated since
+        # embeddings were retired (hades.embed is a no-op stub; retrieval
+        # is FTS5-based). It therefore always rendered the '?' fallback.
+        # Report the count health actually computes — `embeddable`, the
+        # files eligible for the FTS5 index — under an honest label.
         lines: List[str] = [
             f"# 🌙 Hades Nightly Report — {self.timestamp[:10]}",
             "",
             "## 📊 Codex Overview",
-            "| Codex | Files | Embedded | Distilled | Sessions | Missing INDEX |",
+            "| Codex | Files | Indexable | Distilled | Sessions | Missing INDEX |",
             "|---|---|---|---|---|---|",
         ]
 
         for codex, info in sorted(self.health.get("codexes", {}).items()):
             missing = "⚠️" if codex in self.health.get("missing_indexes", []) else "✅"
             lines.append(
-                f"| {codex} | {info.get('files', 0)} | {info.get('embedded', '?')} | "
+                f"| {codex} | {info.get('files', 0)} | {info.get('embeddable', 0)} | "
                 f"{info.get('distilled', 0)} | {info.get('sessions', 0)} | {missing} |"
             )
 

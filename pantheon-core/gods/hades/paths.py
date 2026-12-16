@@ -62,6 +62,35 @@ _EXPLICIT_CODEXES: list[str] = [
 # already-distilled content and flood the stale-candidate list.
 _SKIP_CODEX_DIRS: set[str] = {"Codex-Distilled"}
 
+# Marker that retires a codex directory without deleting it.
+# When a codex is merged into another (or is a case-variant stub left behind by
+# a rename on a case-sensitive filesystem), its root INDEX.md is rewritten with
+# SUPERSEDED_MARKER in the first block. Hades then ignores the directory
+# entirely: no health scan, no distillation, and — critically — no
+# `ensure_index_files` scaffolding. Without this, a retired-but-present
+# directory is re-adopted every night: the scaffolder writes
+# `<sub>/INDEX.md` into it, the file makes the directory look alive, and it
+# reappears in the report as its own codex (observed 2026-12-04 for
+# Codex-God-Marvin, Codex-God-Kairos, Codex-God-Hephaestus, all of which had
+# been merged into their lowercase canonical counterparts months earlier).
+SUPERSEDED_MARKER: str = "SUPERSEDED"
+_SUPERSEDED_HEADER_LINES: int = 5  # only the banner block is consulted
+
+
+def is_superseded(codex_dir: Path) -> bool:
+    """True when *codex_dir* is retired by a SUPERSEDED banner in INDEX.md.
+
+    Only the first few lines are read so a passing mention of the word deeper
+    in a real index can't accidentally retire a live codex.
+    """
+    index_path = codex_dir / "INDEX.md"
+    try:
+        with index_path.open("r", encoding="utf-8", errors="replace") as fh:
+            head = [next(fh, "") for _ in range(_SUPERSEDED_HEADER_LINES)]
+    except OSError:
+        return False
+    return SUPERSEDED_MARKER in "".join(head)
+
 
 def _discover_codexes() -> list[str]:
     """Every `Codex-*` directory under ATHENAEUM_ROOT, plus the explicit floor."""
@@ -74,6 +103,8 @@ def _discover_codexes() -> list[str]:
         if not entry.name.startswith("Codex-") or not entry.is_dir():
             continue
         if entry.name in _SKIP_CODEX_DIRS:
+            continue
+        if is_superseded(entry):
             continue
         discovered.append(entry.name)
     for name in _EXPLICIT_CODEXES:
