@@ -45,6 +45,8 @@ cp "$HOME/pantheon/clara-templates/persona.md" "$CLARA_HOME/persona.md"
 # Replace client-specific placeholders
 # (Templating: $CLIENT_NAME and $CLIENT_GMAIL get set in SOUL.md)
 sed -i "s/\[CLIENT_NAME\]/$CLIENT/g" "$CLARA_HOME/SOUL.md"
+# core Pantheon MCP: Ichor + Athenaeum arrive through this server
+sed -i "s/\[PANTHEON_MCP_PORT\]/${PANTHEON_MCP_PORT:-8010}/g" "$CLARA_HOME/config.yaml" 2>/dev/null || true
 sed -i "s/\[CLIENT_GMAIL\]/$CLIENT_GMAIL/g" "$CLARA_HOME/SOUL.md"
 
 echo "  ✓ SOUL.md written"

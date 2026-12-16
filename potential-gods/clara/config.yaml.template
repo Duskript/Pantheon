@@ -91,3 +91,14 @@ clearinghouse:
 #   key: prior-auth:{patient}:{med}:{date}
 #   value with: status, payer, submitted_date, response, denial_reason
 # Saved language templates live at Codex-PriorAuth/templates/saved-phrases/
+
+# ── MCP: core Pantheon (REQUIRED — do not remove) ──────────────────
+# Ichor memory, Athenaeum knowledge, god listing, conductor, skill tools all
+# arrive through this server. A profile without it has NO cross-session memory.
+# verify-core-mcp.py fails the install without this block; wire-core-mcp.py adds
+# it automatically on existing installs.
+mcp_servers:
+  pantheon:
+    url: http://127.0.0.1:[PANTHEON_MCP_PORT]/mcp
+    timeout: 120
+    connect_timeout: 30

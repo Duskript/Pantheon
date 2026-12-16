@@ -130,6 +130,21 @@ else
     fail "pantheon-mcp not reachable on :$PANTHEON_MCP_PORT/mcp"
 fi
 
+# ─── G11b: profiles wired to the core MCP (client side) ────────────────
+heading "G11b: profile MCP wiring"
+verifier="$PANTHEON_HOME/pantheon-core/scripts/verify-core-mcp.py"
+if [[ -f "$verifier" ]]; then
+    if wiring_out=$(python3 "$verifier" --hermes-home "$HOME/.hermes" \
+            --install-dir "$PANTHEON_HOME" --port "$PANTHEON_MCP_PORT" 2>&1); then
+        pass "every profile wired to pantheon-mcp (Ichor available)"
+    else
+        fail "profiles missing pantheon MCP wiring / mcp SDK:"
+        echo "$wiring_out" | sed 's/^/      /' | grep -E "^(FAIL|   -)" | head -14
+    fi
+else
+    fail "verify-core-mcp.py missing — cannot confirm Ichor wiring"
+fi
+
 # ─── G13: systemd services active ──────────────────────────────────────
 heading "G13: systemd services"
 for svc in pantheon-webui pantheon-mcp demeter-watcher composio-bridge; do
@@ -169,11 +184,19 @@ if [[ -d harnesses ]]; then
     fi
 fi
 
+# pantheon-core/ must carry the server, its unit, and the MCP wiring scripts.
+# An exact file count would break every time a script is added, so assert the
+# required members instead and report the total for context.
+missing_core=""
+for required in mcp_server.py pantheon-mcp.service \
+        scripts/wire-core-mcp.py scripts/verify-core-mcp.py; do
+    [[ -e "pantheon-core/$required" ]] || missing_core="$missing_core $required"
+done
 pc_count=$(git ls-files pantheon-core/ 2>/dev/null | wc -l)
-if [[ "$pc_count" -eq 2 ]]; then
-    pass "pantheon-core/ has $pc_count tracked files (expected 2: mcp_server.py + service)"
+if [[ -z "$missing_core" ]]; then
+    pass "pantheon-core/ complete ($pc_count tracked files, wiring scripts present)"
 else
-    fail "pantheon-core/ has $pc_count tracked files (expected 2)"
+    fail "pantheon-core/ missing:$missing_core"
 fi
 
 # ─── Summary ────────────────────────────────────────────────────────────
