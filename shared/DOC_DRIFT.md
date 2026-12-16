@@ -1,6 +1,6 @@
 # Doc Discipline — Drift Report
 
-**Generated:** 2026-12-16 09:18:10 MST
+**Generated:** 2026-12-16 09:19:12 MST
 **Severity counts:** 0 drift, 0 warn, 2 info
 
 **Skill:** `doc-discipline` (`~/pantheon/god-packages/shared-skills/doc-discipline/`)

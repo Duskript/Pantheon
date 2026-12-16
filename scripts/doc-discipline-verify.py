@@ -64,7 +64,7 @@ def _tsc_error_count() -> int | None:
     """Run tsc -b in Olympus-UI, return error count, or None on failure."""
     if not (OLYMPUS_UI_DIR / "package.json").exists():
         return None
-    out, rc = _sh("npx tsc -b --noEmit 2>&1 | grep -c 'error TS'", cwd=OLYMPUS_UI_DIR, timeout=60)
+    out, rc = _sh("npx --yes tsc -b --noEmit 2>&1 | grep -c 'error TS'", cwd=OLYMPUS_UI_DIR, timeout=60)
     try:
         return int(out.splitlines()[-1]) if out else 0
     except (ValueError, IndexError):
@@ -215,7 +215,7 @@ def run_verifications() -> list[dict]:
             "claim": "Olympus-UI tsc -b should be 0 errors for green build",
             "actual": f"tsc -b reports {tsc_count} error(s)",
             "where": str(OLYMPUS_UI_DIR),
-            "fix": "Run `cd ~/Olympus-UI && npx tsc -b --noEmit` to see errors; "
+            "fix": "Run `cd ~/Olympus-UI && npx --yes tsc -b --noEmit` to see errors; "
                    "fix or update state doc if intentional and documented",
         })
 
