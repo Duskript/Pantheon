@@ -1,0 +1,829 @@
+{
+ "generated_at": "2026-12-06T08:12:14-0700",
+ "model": "jev-1.14",
+ "routing": {
+  "n": 16,
+  "correct": 15,
+  "accuracy": 0.938,
+  "mean_latency_s": 0.28,
+  "mean_conf_right": 0.968,
+  "mean_conf_wrong": 0.85,
+  "rows": [
+   {
+    "task": "Write a landing page headline set plus a 5-email nurture sequence for the HVAC niche.",
+    "truth": "rheta",
+    "pick": "rheta",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.26,
+    "allowance": 0.0002205
+   },
+   {
+    "task": "Research what competitors shipped in agent memory this month and synthesize a brief.",
+    "truth": "thoth",
+    "pick": "thoth",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.286,
+    "allowance": 0.00022025
+   },
+   {
+    "task": "Implement retry logic in ichor_decay.py and write pytest coverage for it.",
+    "truth": "marvin",
+    "pick": "marvin",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.287,
+    "allowance": 0.00021974
+   },
+   {
+    "task": "Cold-verify this finished build against the spec and run browser acceptance.",
+    "truth": "hephaestus-qa",
+    "pick": "hephaestus-qa",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.259,
+    "allowance": 0.00021974
+   },
+   {
+    "task": "Design the design-token system and component spec for the new dashboard.",
+    "truth": "iris",
+    "pick": "iris",
+    "confidence": 0.98,
+    "ok": true,
+    "latency_s": 0.283,
+    "allowance": 0.00021924
+   },
+   {
+    "task": "Score this inbound lead and run the full GPCTBA discovery flow with it.",
+    "truth": "mercer",
+    "pick": "mercer",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.264,
+    "allowance": 0.00022
+   },
+   {
+    "task": "Build a new CLI tool that wraps the Resend API for receipt emails.",
+    "truth": "hephaestus",
+    "pick": "hephaestus",
+    "confidence": 0.99,
+    "ok": true,
+    "latency_s": 0.31,
+    "allowance": 0.00021974
+   },
+   {
+    "task": "Write lyrics and a Suno prompt for a synthwave track about Olympus.",
+    "truth": "apollo",
+    "pick": "apollo",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.363,
+    "allowance": 0.00022
+   },
+   {
+    "task": "Draft a LinkedIn post about our new agent-memory release and pick the posting time.",
+    "truth": "kairos",
+    "pick": "kairos",
+    "confidence": 0.74,
+    "ok": true,
+    "latency_s": 0.248,
+    "allowance": 0.0002205
+   },
+   {
+    "task": "Summarize the latest clinical evidence on GLP-1 tapering.",
+    "truth": "caduceus",
+    "pick": "caduceus",
+    "confidence": 0.97,
+    "ok": true,
+    "latency_s": 0.272,
+    "allowance": 0.00021974
+   },
+   {
+    "task": "The gateway systemd unit died again; restart it, read the logs, fix the cron schedule.",
+    "truth": "hermes",
+    "pick": "hermes",
+    "confidence": 0.98,
+    "ok": true,
+    "latency_s": 0.267,
+    "allowance": 0.00022126
+   },
+   {
+    "task": "Move these files on my desktop and check the local llama-server health.",
+    "truth": "mercury",
+    "pick": "mercury",
+    "confidence": 0.95,
+    "ok": true,
+    "latency_s": 0.309,
+    "allowance": 0.00021949
+   },
+   {
+    "task": "Distill the Athenaeum knowledge pages into this week's digest.",
+    "truth": "thoth",
+    "pick": "thoth",
+    "confidence": 0.92,
+    "ok": true,
+    "latency_s": 0.28,
+    "allowance": 0.00021974
+   },
+   {
+    "task": "Fix the broken import in the conductor MCP server and open a PR.",
+    "truth": "marvin",
+    "pick": "marvin",
+    "confidence": 0.99,
+    "ok": true,
+    "latency_s": 0.273,
+    "allowance": 0.00021949
+   },
+   {
+    "task": "Audit the brand voice across the last 20 social posts and flag off-brand copy.",
+    "truth": "kairos",
+    "pick": "rheta",
+    "confidence": 0.85,
+    "ok": false,
+    "latency_s": 0.243,
+    "allowance": 0.0002205
+   },
+   {
+    "task": "Design an agentic workflow template with a human approval gate.",
+    "truth": "theoforge-ve",
+    "pick": "theoforge-ve",
+    "confidence": 1,
+    "ok": true,
+    "latency_s": 0.279,
+    "allowance": 0.00021899
+   }
+  ]
+ },
+ "memory_gate": {
+  "n": 28,
+  "threshold": 0.5,
+  "junk_mean_p": 0.078,
+  "keep_mean_p": 0.468,
+  "junk_rejected": "14/14",
+  "keep_accepted": "8/14",
+  "accuracy": 0.786,
+  "mean_latency_s": 0.306,
+  "total_allowance": 0.006028,
+  "rows": [
+   {
+    "label": "junk",
+    "source": "execute_code",
+    "keep_p": 0.08,
+    "category": "not_a_memory",
+    "category_conf": 0.76,
+    "importance": 3.83,
+    "latency_s": 0.29,
+    "allowance": 0.00017262,
+    "preview": "{\"status\": \"error\", \"error\": \"BLOCKED: execute_code runs arbitrary local Python (including subproces"
+   },
+   {
+    "label": "junk",
+    "source": "read_file",
+    "keep_p": 0.19,
+    "category": "not_a_memory",
+    "category_conf": 0.91,
+    "importance": 1.95,
+    "latency_s": 0.495,
+    "allowance": 0.0004284,
+    "preview": "{\"content\": \"1|#!/usr/bin/env python3\\n2|\\\"\\\"\\\"Check Gmail for Gumroad sale notifications for Hermes"
+   },
+   {
+    "label": "junk",
+    "source": "terminal",
+    "keep_p": 0.05,
+    "category": "not_a_memory",
+    "category_conf": 1,
+    "importance": 1.22,
+    "latency_s": 0.323,
+    "allowance": 0.00019631,
+    "preview": "{\"output\": \"600  /home/konan/.hermes/cron/check_gumroad_sales_now.py  5.9K\\n{\\\"sales\\\": [], \\\"total_"
+   },
+   {
+    "label": "junk",
+    "source": "None",
+    "keep_p": 0.07,
+    "category": "not_a_memory",
+    "category_conf": 1,
+    "importance": 1.46,
+    "latency_s": 0.289,
+    "allowance": 0.00021092,
+    "preview": "{\"status\": \"success\", \"output\": \".popBackStack()\\n                        }\\n                    )\\n"
+   },
+   {
+    "label": "junk",
+    "source": "bfl_flux3_text_to_video",
+    "keep_p": 0.07,
+    "category": "not_a_memory",
+    "category_conf": 0.79,
+    "importance": 3.47,
+    "latency_s": 0.624,
+    "allowance": 0.00018598,
+    "preview": "{\"error\": \"The free Flux 3 promotional period has ended, so Flux 3 video generation is not available"
+   },
+   {
+    "label": "junk",
+    "source": "bfl_flux3_text_to_video",
+    "keep_p": 0.06,
+    "category": "not_a_memory",
+    "category_conf": 0.75,
+    "importance": 3.52,
+    "latency_s": 0.27,
+    "allowance": 0.00018598,
+    "preview": "{\"error\": \"The free Flux 3 promotional period has ended, so Flux 3 video generation is not available"
+   },
+   {
+    "label": "junk",
+    "source": "None",
+    "keep_p": 0.06,
+    "category": "not_a_memory",
+    "category_conf": 1,
+    "importance": 0.43,
+    "latency_s": 0.295,
+    "allowance": 0.00020437,
+    "preview": "{\"status\": \"success\", \"output\": \"Searching for cron scripts...\\n\\n=== cron ===\\n\\n=== cron ===\\n\\n=="
+   },
+   {
+    "label": "junk",
+    "source": "None",
+    "keep_p": 0.08,
+    "category": "not_a_memory",
+    "category_conf": 0.99,
+    "importance": 1.65,
+    "latency_s": 0.283,
+    "allowance": 0.00020362,
+    "preview": "{\"output\": \"=== fresh build: photo code + edit actions ===\\nphotoLoadState              : 2\\nUse the"
+   },
+   {
+    "label": "junk",
+    "source": "None",
+    "keep_p": 0.04,
+    "category": "not_a_memory",
+    "category_conf": 1,
+    "importance": 0.79,
+    "latency_s": 0.357,
+    "allowance": 0.00017539,
+    "preview": "{\"output\": \"=== START RESEARCH JOB ===\\njob_id: ef7d1059-8695-4bd4-9549-70308ef8bf5c | status: queue"
+   },
+   {
+    "label": "junk",
+    "source": "None",
+    "keep_p": 0.1,
+    "category": "not_a_memory",
+    "category_conf": 0.99,
+    "importance": 1.21,
+    "latency_s": 0.278,
+    "allowance": 0.00019152,
+    "preview": "{\"session_id\": \"proc_08d07c6d75b9\", \"command\": \"cd /home/konan/projects/consignment-dashboard/mobile"
+   },
+   {
+    "label": "junk",
+    "source": "bfl_flux3_get_result",
+    "keep_p": 0.09,
+    "category": "not_a_memory",
+    "category_conf": 0.73,
+    "importance": 3.69,
+    "latency_s": 0.272,
+    "allowance": 0.00019858,
+    "preview": "{\"error\": \"The free Flux 3 promotional period has ended, so Flux 3 video generation is not available"
+   },
+   {
+    "label": "junk",
+    "source": "bfl_flux3_image_to_video",
+    "keep_p": 0.07,
+    "category": "not_a_memory",
+    "category_conf": 0.75,
+    "importance": 3.45,
+    "latency_s": 0.269,
+    "allowance": 0.00018598,
+    "preview": "{\"error\": \"The free Flux 3 promotional period has ended, so Flux 3 video generation is not available"
+   },
+   {
+    "label": "junk",
+    "source": "execute_code",
+    "keep_p": 0.08,
+    "category": "not_a_memory",
+    "category_conf": 0.78,
+    "importance": 3.82,
+    "latency_s": 0.256,
+    "allowance": 0.00017262,
+    "preview": "{\"status\": \"error\", \"error\": \"BLOCKED: execute_code runs arbitrary local Python (including subproces"
+   },
+   {
+    "label": "junk",
+    "source": "read_file",
+    "keep_p": 0.05,
+    "category": "not_a_memory",
+    "category_conf": 1,
+    "importance": 1.2,
+    "latency_s": 0.296,
+    "allowance": 0.00027266,
+    "preview": "{\"content\": \"1|{\\n2|  \\\"id\\\": \\\"evt_content_c9ea4720e8\\\",\\n3|  \\\"type\\\": \\\"webhook\\\",\\n4|  \\\"source\\"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.73,
+    "category": "fact",
+    "category_conf": 0.58,
+    "importance": 2.51,
+    "latency_s": 0.286,
+    "allowance": 0.00020966,
+    "preview": "**P2 committed** (`4ab81d1`) \u2014 customers surface live on device + ERPNext round-trip proven. P3's ru"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.38,
+    "category": "not_a_memory",
+    "category_conf": 0.29,
+    "importance": 1.71,
+    "latency_s": 0.302,
+    "allowance": 0.00020689,
+    "preview": "Quiet pass, boss \u2014 **scanner steady state (0 new offers, 9,129 jobs examined), searches mostly re-su"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.26,
+    "category": "not_a_memory",
+    "category_conf": 0.36,
+    "importance": 2.29,
+    "latency_s": 0.315,
+    "allowance": 0.00021496,
+    "preview": "Audit's clean, boss \u2014 this is a standard rustup-style cargo-dist installer. Here's the rundown:  ## "
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.63,
+    "category": "insight",
+    "category_conf": 0.42,
+    "importance": 3.36,
+    "latency_s": 0.27,
+    "allowance": 0.00022,
+    "preview": "Alright, I've got the full picture now. Here's the situation boss:  **This is Thoth's cron job** \u2014 a"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.55,
+    "category": "follow_up",
+    "category_conf": 0.26,
+    "importance": 3.53,
+    "latency_s": 0.291,
+    "allowance": 0.00018497,
+    "preview": "The photo URL + proxy + cleartext all check out \u2014 and the installed APK **does** contain the photo r"
+   },
+   {
+    "label": "keep",
+    "source": "user",
+    "keep_p": 0.39,
+    "category": "not_a_memory",
+    "category_conf": 0.81,
+    "importance": 3.89,
+    "latency_s": 0.254,
+    "allowance": 0.00026006,
+    "preview": "IMPLEMENT: Android Intake \u2014 existing-customer picker + photo upload (fusion spec execution).  READ F"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.14,
+    "category": "not_a_memory",
+    "category_conf": 0.27,
+    "importance": 1.28,
+    "latency_s": 0.27,
+    "allowance": 0.00017136,
+    "preview": "I keep getting the same session content which is about updating skills, not memory extraction. Let m"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.72,
+    "category": "preference",
+    "category_conf": 0.18,
+    "importance": 2.35,
+    "latency_s": 0.304,
+    "allowance": 0.000221,
+    "preview": "Cron's still grinding, and this time it actually caught something \u2014 **2 new scan offers:**  1. **Git"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.62,
+    "category": "fact",
+    "category_conf": 0.38,
+    "importance": 2.26,
+    "latency_s": 0.256,
+    "allowance": 0.0002268,
+    "preview": "Third time's a charm \u2014 **scanner caught 3**, and one's a real keeper:  **\u2705 Strong fit:** - **GitLab "
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.12,
+    "category": "not_a_memory",
+    "category_conf": 0.3,
+    "importance": 1.07,
+    "latency_s": 0.269,
+    "allowance": 0.00017993,
+    "preview": "I keep getting the same session about updating skills. It seems like the conversation history is foc"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.7,
+    "category": "fact",
+    "category_conf": 0.42,
+    "importance": 3.24,
+    "latency_s": 0.313,
+    "allowance": 0.00033566,
+    "preview": "Alright boss, here's the full picture \u2014 and it's a good one. \ud83d\ude80  ## Fusion models \u2014 flipped & verifie"
+   },
+   {
+    "label": "keep",
+    "source": "user",
+    "keep_p": 0.05,
+    "category": "not_a_memory",
+    "category_conf": 0.99,
+    "importance": 1.56,
+    "latency_s": 0.277,
+    "allowance": 0.00019278,
+    "preview": "[Triggering message id: `1538235501553918022` \u2014 use as `message_id` for reply/react/pin via the disc"
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.56,
+    "category": "follow_up",
+    "category_conf": 0.49,
+    "importance": 2.57,
+    "latency_s": 0.274,
+    "allowance": 0.00023184,
+    "preview": "Clarify couldn't get through on my end either, boss \u2014 no worries, nothing's forced. Here's where we "
+   },
+   {
+    "label": "keep",
+    "source": "assistant",
+    "keep_p": 0.7,
+    "category": "insight",
+    "category_conf": 0.97,
+    "importance": 3.3,
+    "latency_s": 0.28,
+    "allowance": 0.00018673,
+    "preview": "Root cause confirmed. The app sends `emptyBody()` (zero bytes, no Content-Type) on remove/identify/d"
+   }
+  ]
+ },
+ "error_triage": {
+  "n": 14,
+  "bucket_distribution": {
+   "delivery": 1,
+   "network": 3,
+   "code_bug": 1,
+   "lifecycle": 6,
+   "other": 1,
+   "dependency": 1,
+   "auth": 1
+  },
+  "mean_latency_s": 0.323,
+  "total_allowance": 0.002008,
+  "low_confidence": 0,
+  "rows": [
+   {
+    "error": "2026-12-05 09:40:31,705 ERROR hermes_plugins.platforms__discord.adapter: [Discord] Failed to edit Discord message 1578812675670937642: 404 Not Found (error code: 10008): ",
+    "bucket": "delivery",
+    "bucket_conf": 0.92,
+    "transient_p": 0.18,
+    "human_p": 0.26,
+    "latency_s": 0.297,
+    "allowance": 0.00015019
+   },
+   {
+    "error": "2026-11-20 18:54:21,371 ERROR hermes_plugins.platforms__discord.adapter: [Discord] Discord Gateway WebSocket transport closed (socket_closed, 1/2); forcing reconnect",
+    "bucket": "network",
+    "bucket_conf": 1,
+    "transient_p": 0.77,
+    "human_p": 0.19,
+    "latency_s": 0.656,
+    "allowance": 0.00014364
+   },
+   {
+    "error": "TypeError: FooteredReply.__new__() missing 1 required positional argument: 'footer'",
+    "bucket": "code_bug",
+    "bucket_conf": 1,
+    "transient_p": 0.12,
+    "human_p": 0.27,
+    "latency_s": 0.269,
+    "allowance": 0.00013482
+   },
+   {
+    "error": "2026-11-24 22:00:57,403 ERROR gateway.session_authority: Admitted turn 0ac3b06a53ad45f2970ffa7150712764 failed",
+    "bucket": "lifecycle",
+    "bucket_conf": 0.98,
+    "transient_p": 0.43,
+    "human_p": 0.47,
+    "latency_s": 0.304,
+    "allowance": 0.00014515
+   },
+   {
+    "error": "hermes_state_runtime.RuntimeStoreError: runtime_draining",
+    "bucket": "lifecycle",
+    "bucket_conf": 1,
+    "transient_p": 0.58,
+    "human_p": 0.34,
+    "latency_s": 0.317,
+    "allowance": 0.00013331
+   },
+   {
+    "error": "[ WARN] cron           apollo/Genre Lexicon Expansion: last run FAILED; marvin/Ichor Decay \u2014 Ebbinghaus: last run FAILED; marvin/Ichor Overnight Forge \u2014 Cross-Session Pat",
+    "bucket": "other",
+    "bucket_conf": 0.89,
+    "transient_p": 0.37,
+    "human_p": 0.53,
+    "latency_s": 0.292,
+    "allowance": 0.00014616
+   },
+   {
+    "error": "2026-12-06 08:03:13,103 ERROR cron.scheduler: Job 'ee73fa3c079b': agent resource teardown exceeded 10.0s; abandoning cleanup so future runs remain dispatchable",
+    "bucket": "lifecycle",
+    "bucket_conf": 1,
+    "transient_p": 0.52,
+    "human_p": 0.37,
+    "latency_s": 0.271,
+    "allowance": 0.00014465
+   },
+   {
+    "error": "2026-12-03 15:51:42,984 WARNING hermes_plugins.platforms__telegram.adapter: [Telegram] Telegram network error, scheduling reconnect: httpx.ReadError:",
+    "bucket": "network",
+    "bucket_conf": 1,
+    "transient_p": 0.78,
+    "human_p": 0.21,
+    "latency_s": 0.313,
+    "allowance": 0.00014213
+   },
+   {
+    "error": "[ WARN] shadow         hermes_cli (5 vs 189 entries, SHADOWS REAL: ModuleNotFoundError: No module named 'hermes_yaml'); plugins (6 vs 21 entries, extends the real package",
+    "bucket": "dependency",
+    "bucket_conf": 1,
+    "transient_p": 0.28,
+    "human_p": 0.49,
+    "latency_s": 0.278,
+    "allowance": 0.00015296
+   },
+   {
+    "error": "2026-11-18 15:19:07,401 ERROR gateway.session_settlement_recovery: Settlement or publication of admission 767899dd2a3e4f1fa7be4e4055f8983f failed",
+    "bucket": "lifecycle",
+    "bucket_conf": 1,
+    "transient_p": 0.37,
+    "human_p": 0.47,
+    "latency_s": 0.247,
+    "allowance": 0.00014666
+   },
+   {
+    "error": "RuntimeError: RuntimeError: HTTP 401: Your API key is invalid, blocked or out of funds. Please go visit the portal to sort that out: https://portal.nousresearch.com",
+    "bucket": "auth",
+    "bucket_conf": 1,
+    "transient_p": 0.13,
+    "human_p": 0.92,
+    "latency_s": 0.312,
+    "allowance": 0.00014137
+   },
+   {
+    "error": "2026-11-18 15:07:00,141 ERROR gateway.platforms.base: [Discord] Error handling message: runtime_draining",
+    "bucket": "lifecycle",
+    "bucket_conf": 1,
+    "transient_p": 0.64,
+    "human_p": 0.34,
+    "latency_s": 0.414,
+    "allowance": 0.00013986
+   },
+   {
+    "error": "2026-11-20 18:54:21,380 ERROR gateway.run: Fatal discord adapter error (discord_websocket_health_stale): Discord Gateway WebSocket health check failed: socket_closed",
+    "bucket": "network",
+    "bucket_conf": 1,
+    "transient_p": 0.49,
+    "human_p": 0.39,
+    "latency_s": 0.28,
+    "allowance": 0.00014238
+   },
+   {
+    "error": "2026-11-24 21:00:57,184 ERROR gateway.session_authority: Admitted turn 419ecfe79432453ba8a4476ad0858167 failed",
+    "bucket": "lifecycle",
+    "bucket_conf": 0.99,
+    "transient_p": 0.43,
+    "human_p": 0.46,
+    "latency_s": 0.268,
+    "allowance": 0.00014515
+   }
+  ]
+ },
+ "error_golden": {
+  "n": 12,
+  "correct": 12,
+  "accuracy": 1.0,
+  "rows": [
+   {
+    "error": "TypeError: FooteredReply.__new__() missing 1 required positional argument: 'footer'",
+    "truth": "code_bug",
+    "pick": "code_bug",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "RuntimeError: HTTP 401: Your API key is invalid, blocked or out of funds. Please go visit the portal to sort that out",
+    "truth": "auth",
+    "pick": "auth",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "ModuleNotFoundError: No module named 'hermes_yaml'",
+    "truth": "dependency",
+    "pick": "dependency",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "Failed to store event: FOREIGN KEY constraint failed",
+    "truth": "schema",
+    "pick": "schema",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "Failed to store event: bad parameter or other API misuse",
+    "truth": "schema",
+    "pick": "schema",
+    "confidence": 0.94,
+    "ok": true
+   },
+   {
+    "error": "httpx.ConnectError: All connection attempts failed",
+    "truth": "network",
+    "pick": "network",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "hermes_state_runtime.RuntimeStoreError: runtime_draining",
+    "truth": "lifecycle",
+    "pick": "lifecycle",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "[Discord] Discord Gateway WebSocket transport closed (socket_closed, 1/2); forcing reconnect",
+    "truth": "network",
+    "pick": "network",
+    "confidence": 0.99,
+    "ok": true
+   },
+   {
+    "error": "ERROR cron.scheduler: Job 'ee73fa3c079b': agent resource teardown exceeded 10.0s; abandoning cleanup so future runs rema",
+    "truth": "lifecycle",
+    "pick": "lifecycle",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "TypeError: can't compare offset-naive and offset-aware datetimes",
+    "truth": "code_bug",
+    "pick": "code_bug",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "Error: No module named 'mcp'",
+    "truth": "dependency",
+    "pick": "dependency",
+    "confidence": 1,
+    "ok": true
+   },
+   {
+    "error": "Error: [Errno 2] No such file or directory: 'code-review-graph'",
+    "truth": "dependency",
+    "pick": "dependency",
+    "confidence": 0.55,
+    "ok": true
+   }
+  ]
+ },
+ "volume": {
+  "roles": {
+   "tool": {
+    "turns": 3232,
+    "chars": 10825277,
+    "approx_tokens": 2706319
+   },
+   "system": {
+    "turns": 83,
+    "chars": 44832,
+    "approx_tokens": 11208
+   },
+   "assistant": {
+    "turns": 2820,
+    "chars": 199567,
+    "approx_tokens": 49891
+   },
+   "user": {
+    "turns": 262,
+    "chars": 1051540,
+    "approx_tokens": 262885
+   }
+  },
+  "total_turns": 6397,
+  "payload_turns": 3315,
+  "payload_share_of_turns": 0.518,
+  "payload_share_of_tokens": 0.897,
+  "filterable_tokens": 2717527
+ },
+ "mechanics": {
+  "deterministic_answers": false,
+  "first_answers": {
+   "is_failure": {
+    "type": "noul",
+    "noul": 0.92
+   },
+   "bucket": {
+    "type": "choice",
+    "choice": "code_bug",
+    "confidence": 1,
+    "probabilities": {
+     "auth": 0,
+     "network": 0,
+     "dependency": 0,
+     "schema": 0,
+     "code_bug": 1,
+     "delivery": 0,
+     "lifecycle": 0,
+     "other": 0
+    }
+   },
+   "severity": {
+    "type": "score",
+    "score": 2.73,
+    "confidence": 0.77,
+    "legend": {
+     "0": "cosmetic",
+     "1": "annoying",
+     "2": "degraded",
+     "3": "broken",
+     "4": "outage"
+    },
+    "probabilities": {
+     "0": 0,
+     "1": 0.04,
+     "2": 0.19,
+     "3": 0.76,
+     "4": 0.01
+    }
+   }
+  },
+  "second_answers": {
+   "is_failure": {
+    "type": "noul",
+    "noul": 0.93
+   },
+   "bucket": {
+    "type": "choice",
+    "choice": "code_bug",
+    "confidence": 1,
+    "probabilities": {
+     "auth": 0,
+     "network": 0,
+     "dependency": 0,
+     "schema": 0,
+     "code_bug": 1,
+     "delivery": 0,
+     "lifecycle": 0,
+     "other": 0
+    }
+   },
+   "severity": {
+    "type": "score",
+    "score": 2.74,
+    "confidence": 0.79,
+    "legend": {
+     "0": "cosmetic",
+     "1": "annoying",
+     "2": "degraded",
+     "3": "broken",
+     "4": "outage"
+    },
+    "probabilities": {
+     "0": 0,
+     "1": 0.04,
+     "2": 0.17,
+     "3": 0.79,
+     "4": 0
+    }
+   }
+  },
+  "bundled_5q_latency_s": 0.275,
+  "split_5x1q_latency_s": 1.358,
+  "bundled_allowance": 0.00015674,
+  "single_q_allowance": 0.00014944
+ }
+}
