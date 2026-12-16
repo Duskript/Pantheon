@@ -1,0 +1,20 @@
+// ## Purpose
+// Live click-test card for the OpenUI -> Discord bridge. Two controls that each
+// mutate state, so a single click proves the whole loop: Discord event -> bridge
+// -> sidecar re-render -> message edit in place, with no model call in between.
+//
+// ## Run
+// node cli.mjs --file examples/bridge-test.openui --channel <thread_id> --dry
+// node cli.mjs --file examples/bridge-test.openui --channel <thread_id>
+
+root = Root([header, note, pick, acts], "#1FB9E6")
+$window = "7d"
+$mode = "auto"
+
+header = Header("OpenUI bridge — live click test")
+note = Markdown("window = **" + $window + "** · mode = **" + $mode + "**")
+pick = Select("window", $window, "Range", [Option("7d", "7 days"), Option("30d", "30 days"), Option("90d", "90 days")])
+acts = Actions([
+  Button("Auto", Action([@Set($mode, "auto")]), "primary"),
+  Button("Manual", Action([@Set($mode, "manual")]), "secondary")
+])

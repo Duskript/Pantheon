@@ -1,0 +1,13 @@
+# ## Purpose
+# Keep the committed surface of this service to source only.
+#
+# `node_modules/` is 45 MB of npm tree and the repo root already ignores it, but
+# the entry is repeated here so the rule travels with the directory if it is ever
+# lifted out of this repo.
+#
+# `.state/` holds one JSON record per rendered card (`{source, state}` keyed by
+# message id). It is runtime data, not source — committing it would replay stale
+# cards on a fresh checkout.
+node_modules/
+.state/
+*.log

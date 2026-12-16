@@ -1,0 +1,24 @@
+// ## Purpose
+// Reference card used to smoke-test the sidecar. It exercises every renderer we
+// care about: accent container, header, markdown, field grid, a chart (which
+// must come back as a PNG attachment) and a button row that carries an action.
+//
+// ## Run
+// node cli.mjs --file examples/card.openui --channel <id> --dry
+
+root = Root([header, summary, stats, chart, actions], "#5865F2")
+$scope = "all"
+
+header = Header("Travel Gems node — overnight maintenance")
+summary = Markdown("Node is on **7.0.0-48-generic**, reboot flag cleared, all services up.")
+stats = Fields([
+  Field("Kernel", "7.0.0-48-generic"),
+  Field("Uptime", "0h 42m"),
+  Field("Disk", "32% used"),
+  Field("Failed units", "0")
+])
+chart = Chart("bar", ["Mon", "Tue", "Wed", "Thu", "Fri"], [4, 7, 2, 9, 5], "Deploys this week")
+actions = Actions([
+  Button("All days", Action([@Set($scope, "all")])),
+  Button("Peak only", Action([@Set($scope, "peak")]))
+])
