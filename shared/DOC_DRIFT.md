@@ -1,6 +1,6 @@
 # Doc Discipline — Drift Report
 
-**Generated:** 2026-12-16 09:19:12 MST
+**Generated:** 2026-12-17 03:00:37 MST
 **Severity counts:** 0 drift, 0 warn, 2 info
 
 **Skill:** `doc-discipline` (`~/pantheon/god-packages/shared-skills/doc-discipline/`)
@@ -19,7 +19,7 @@
 
 ### bundles-stale
 - **Claim:** Compiled bundles in webui/static/assets/ are recent (within 48h)
-- **Actual:** newest bundle is 3136.6h old
+- **Actual:** newest bundle is 3154.3h old
 - **Where:** `/home/konan/pantheon/webui/static/assets`
 - **Fix:** If Olympus-UI source has uncommitted changes, build and deploy via deploy-olympus.sh
 
