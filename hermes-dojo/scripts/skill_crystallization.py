@@ -38,13 +38,67 @@ DOJO_LOG = os.environ.get("DOJO_CRYSTALLIZATION_LOG", "/home/konan/.hermes/dojo/
 EXCLUDE_SOURCES = ("cron",)
 
 
-def find_candidates(days: int, min_tools: int, limit: int) -> list[dict]:
+def processed_ids(log_path: str = DOJO_LOG) -> set[str]:
+    """Return the session ids the dojo has already ruled on.
+
+    Why this exists (root cause of the 140-cohort zero-output stall):
+    the scanner orders candidates by ``tool_call_count DESC`` and takes the
+    top ``limit`` (15). The heaviest sessions of the last 3 days never leave
+    the window, so every hourly cohort proposes the *same* 15 ids. The agent
+    prompt forbids re-deriving the same facts, so it blanket-skips all 15 with
+    ``created=0`` forever and genuine new sessions (e.g. 5 unseen ids in the
+    current 3-day window) never surface. Filtering out ids already recorded in
+    the dojo log turns the queue into a cursor: new candidates surface, and
+    once everything qualifying has been ruled on the scanner honestly prints
+    ``CANDIDATES: 0``.
+
+    Sources of "already ruled on" in ``crystallizations.jsonl``:
+    ``skipped_ids`` (list, written by the hourly cohorts) plus the singular
+    ``candidate_id`` / ``source_session`` fields (evaluation entries).
+    Malformed lines are ignored — the log is append-only and historical
+    entries do not all share a schema.
+    """
+    seen: set[str] = set()
+    if not os.path.isfile(log_path):
+        return seen
+    try:
+        with open(log_path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                ids = rec.get("skipped_ids")
+                if isinstance(ids, list):
+                    seen.update(str(x) for x in ids)
+                for key in ("candidate_id", "source_session"):
+                    val = rec.get(key)
+                    if val:
+                        seen.add(str(val))
+    except OSError:
+        return seen
+    return seen
+
+
+def find_candidates(days: int, min_tools: int, limit: int, exclude: set[str] | None = None) -> list[dict]:
+    """Return qualifying sessions, skipping ids in ``exclude`` (already ruled on)."""
     if not os.path.isfile(STATE_DB):
         return []
+    exclude = exclude or set()
     con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=20)
     con.row_factory = sqlite3.Row
     try:
-        placeholders = ",".join("?" for _ in EXCLUDE_SOURCES)
+        placeholders = ", ".join("?" for _ in EXCLUDE_SOURCES)
+        extra = ""
+        params: list = [f"-{int(days)} day", int(min_tools), *EXCLUDE_SOURCES]
+        if exclude:
+            extra = " AND id NOT IN (" + ", ".join("?" for _ in exclude) + ")"
+            params.extend(sorted(exclude))
         rows = con.execute(
             f"""
             SELECT id, source, title, message_count, tool_call_count,
@@ -52,11 +106,11 @@ def find_candidates(days: int, min_tools: int, limit: int) -> list[dict]:
             FROM sessions
             WHERE last_activity_at > strftime('%s','now', ?)
               AND tool_call_count >= ?
-              AND source NOT IN ({placeholders})
+              AND source NOT IN ({placeholders}){extra}
             ORDER BY tool_call_count DESC
             LIMIT ?
             """,
-            (f"-{int(days)} day", int(min_tools), *EXCLUDE_SOURCES, int(limit)),
+            (*params, int(limit)),
         ).fetchall()
     finally:
         con.close()
@@ -80,14 +134,32 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=15)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--log", action="store_true", help="append a run summary to the crystallization log")
+    # ## --all: include sessions the dojo log already ruled on
+    # Default is a *cursor*: `processed_ids()` filters out ids from
+    # `crystallizations.jsonl`, so the queue advances instead of re-proposing
+    # the same heaviest 15 sessions every hour (`140` zero-output cohorts in
+    # a row, streak since `2026-12-12`). Pass `--all` to audit the raw pool.
+    ap.add_argument(
+        "--all",
+        action="store_true",
+        help="ignore the dojo log and include already-ruled-on sessions (default: skip them)",
+    )
     args = ap.parse_args()
 
-    candidates = find_candidates(args.days, args.min_tools, args.limit)
+    exclude = set() if args.all else processed_ids()
+    candidates = find_candidates(args.days, args.min_tools, args.limit, exclude=exclude)
 
     if args.json:
-        print(json.dumps({"count": len(candidates), "candidates": candidates}, indent=2))
+        print(json.dumps({
+            "count": len(candidates),
+            "excluded_already_ruled_on": len(exclude),
+            "candidates": candidates,
+        }, indent=2))
     elif not candidates:
-        print(f"CANDIDATES: 0 (no sessions with >= {args.min_tools} tool calls in the last {args.days}d)")
+        print(
+            f"CANDIDATES: 0 (no unevaluated sessions with >= {args.min_tools} tool calls "
+            f"in the last {args.days}d; {len(exclude)} already ruled on)"
+        )
     else:
         print(f"CANDIDATES: {len(candidates)}")
         for c in candidates:
