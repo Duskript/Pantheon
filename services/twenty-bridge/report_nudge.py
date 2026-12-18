@@ -183,13 +183,23 @@ def due_date(p: dict) -> date | None:
 
 
 def eligibility(p: dict) -> dict:
-    """Is this person due a nudge? Returns {eligible, reason, due}."""
+    """Is this person due a nudge? Returns `{eligible, reason, due}`.
+
+    ## Gate order
+    1. `reportRepliedAt` set -> "already replied" (a recorded reply wins over
+       everything; it must never come back as a nudge candidate)
+    2. `reportSentAt` missing -> "no reportSentAt"
+    3. `reportNudgedAt` set -> "already nudged" (one nudge, then stop)
+    4. `reportMessageId` missing -> cannot thread under the report
+    5. tier `under1` -> no nudge
+    6. due date = `reportSentAt` + 3 business days; not due until then
+    """
     info = {"eligible": False, "due": None, "reason": ""}
-    if not p.get("reportSentAt"):
-        info["reason"] = "no reportSentAt"
-        return info
     if p.get("reportRepliedAt"):
         info["reason"] = "already replied"
+        return info
+    if not p.get("reportSentAt"):
+        info["reason"] = "no reportSentAt"
         return info
     if p.get("reportNudgedAt"):
         info["reason"] = "already nudged"
@@ -230,6 +240,59 @@ def nudge_payload(p: dict, msg: dict) -> dict:
     }
 
 
+def nudge_note_title(msg: dict) -> str:
+    """Timeline title for a sent nudge: `Sent: nudge (quick)` (Rheta's sequence format)."""
+    return f"Sent: nudge ({msg['bucket']})"
+
+
+def reply_note_title(p: dict) -> str:
+    """Timeline title for a hand reply recorded from proton: `Replied: report (1to40, quick)`."""
+    hours = p.get("unbillableHoursWeek")
+    hours = float(hours) if hours not in (None, "") else 0.0
+    tier = tier_from_field(p.get("hoursTier"), hours)
+    rb = p.get("reportBucket") or ""
+    bucket = rb if rb in BUCKETS else biggest_bucket(p)
+    return f"Replied: report ({tier}, {bucket})"
+
+
+def mark_replied(c: Twenty, p: dict) -> dict:
+    """Record a hand reply from proton: set `reportRepliedAt` + write a `Replied:` note.
+
+    ## Why
+    Kairos/Rheta: the reply is the one message in the sequence a human types, and
+    it leaves from proton — outside Resend's log, so `audit_outbound.py` cannot see
+    it. Setting `reportRepliedAt` stops the day-3 nudge, and the note keeps the CRM
+    sequence readable: `Sent: report (...)`, `Sent: nudge (...)`, `Replied: report (...)`.
+
+    ## Idempotent
+    An already-set `reportRepliedAt` is left alone (a second reply in the thread
+    does not need a second field write).
+    """
+    if p.get("reportRepliedAt"):
+        return {"ok": True, "skipped": True, "reason": "reportRepliedAt already set",
+                "reportRepliedAt": p.get("reportRepliedAt")}
+    replied_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    c.request("PATCH", f"/rest/people/{p['id']}", body={"reportRepliedAt": replied_at})
+    # Read back: a 200 on PATCH is not proof the field landed.
+    back = c.request("GET", f"/rest/people/{p['id']}")
+    row: dict = {}
+    if isinstance(back, dict):
+        data_back = back.get("data")
+        if isinstance(data_back, dict):
+            person_back = data_back.get("person")
+            if isinstance(person_back, dict):
+                row = person_back
+    note = log_outbound(c, p["id"], reply_note_title(p), [
+        "Channel: hand reply from Konan's proton inbox (not Resend; outside audit_outbound.py)",
+        "From: konan.rudolph@proton.me",
+        f"To: {(p.get('emails') or {}).get('primaryEmail')}",
+        f"Recorded: {replied_at}",
+        f"Tier: {p.get('hoursTier')} | Bucket: {p.get('reportBucket')}",
+    ])
+    return {"ok": True, "reportRepliedAt": row.get("reportRepliedAt"),
+            "recorded": bool(row.get("reportRepliedAt")), "crm_note": note}
+
+
 def send_nudge(c: Twenty, p: dict, msg: dict, account: str, dry_run: bool=False) -> dict:
     payload = nudge_payload(p, msg)
     if dry_run:
@@ -249,10 +312,11 @@ def send_nudge(c: Twenty, p: dict, msg: dict, account: str, dry_run: bool=False)
     # ## CRM documentation (Konan): the nudge leaves a note on the person too
     # Same shape as the report note: the send record plus the text that went out,
     # with the In-Reply-To message id so the thread link is visible in the CRM.
+    # Title: `Sent: nudge (quick)` — Rheta's sequence format beside the report note.
     note = log_outbound(
         c,
         p["id"],
-        f"Sent: day-3 nudge ({msg['bucket']})",
+        nudge_note_title(msg),
         [
             f"Channel: email via Resend (Composio `{account}`)",
             f"From: {SEND_FROM}",
@@ -290,6 +354,9 @@ def main() -> int:
     ap.add_argument("--own-subject", action="store_true",
                     help="use the standalone nudge subject (Gmail will show a NEW thread) "
                          "instead of `Re: <report subject>` which stays in the report's thread")
+    ap.add_argument("--mark-replied", action="store_true",
+                    help="record a hand reply from proton: sets reportRepliedAt and writes a "
+                         "`Replied: report (tier, bucket)` note so the sequence reads as one")
     args = ap.parse_args()
 
     c = Twenty()
@@ -324,6 +391,14 @@ def main() -> int:
     if not p:
         print(json.dumps({"ok": False, "error": "person not found"}))
         return 2
+
+    # ## Hand reply recording (`--mark-replied`)
+    # Record that Konan answered from proton: sets `reportRepliedAt` (takes the person
+    # off the nudge list) and writes the `Replied:` note beside the Sent notes.
+    if args.mark_replied:
+        out = mark_replied(c, p)
+        print(json.dumps({"person_id": p["id"], **out}, indent=2))
+        return 0 if out.get("ok") else 1
 
     e = eligibility(p)
     # ## Subject mode

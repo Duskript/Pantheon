@@ -27,6 +27,11 @@ from twenty_client import Twenty, TwentyError
 DEFAULT_OUT_DIR = Path.home() / "pantheon" / "data" / "reports" / "drafts"
 OWNER_NAME = "Konan"
 
+# Rheta's forward line: plain text with no scheme or link tag, sits under the
+# sign-off on report emails so a forwarded copy leads a new reader back to the
+# calculator without adding an image/link to the delivered HTML.
+FORWARD_LINE = "Someone forwarded this to you? The calculator is theoforgesolutions.com/next/#hours"
+
 # Send path (staged behind --send; nothing goes out unless the flag is passed).
 # Verified 2026-12-17: the `theoforge` Resend connection sends from this address
 # with this Reply-To and DKIM/SPF pass. Message-ID is read back from Resend
@@ -108,32 +113,91 @@ def _int(v, default=0) -> int:
         return default
 
 
+# ## Quiz scoring (page, 2026-12-17, Kairos's curve)
+# `bucket hours/week = 20 * (avg score / 10)^2`  -> 1 = 12 min/wk, 5 = 5 h/wk,
+# 10 = 20 h/wk (4 h/day). Quadratic because Konan wanted the low anchor at 15
+# minutes and the top at hours a day; linear cannot do both.
+BUCKET_MAX_HOURS = 20.0
+SCORE_LABELS = {"quick": "quick questions", "quote": "quotes",
+                "invoice": "invoicing", "retype": "re-typing"}
+
+
+def is_quiz(p: dict) -> bool:
+    """Quiz leads carry bucket minutes but no counts (calculator leads had counts)."""
+    counts = _int(p.get("hoursQuoteCount")) + _int(p.get("hoursQuickCount")) + _int(p.get("hoursRetypeCount"))
+    return counts == 0
+
+
+def _bucket_hours(minutes: int) -> str:
+    """Bucket estimate in hours, one decimal where needed: 1.8, 2, 0.5."""
+    return fmt_num(round(minutes / 60, 1))
+
+
 def build_rows(p: dict) -> list[dict]:
-    """Weekly-minute rows per bucket, with the arithmetic the reader typed."""
+    """Per-bucket rows, biggest first, in the shape of the data that produced them.
+
+    ## Two shapes (quiz replaced the calculator, 2026-12-17)
+    - **Quiz (current)**: ten 1-10 sliders; no counts. The page still posts
+      bucket minutes via `quote_min` / `quick_min` / `invoice_min` / `retype_min`
+      -> the `hours*Min` fields, so the row reads as an estimate:
+      `Quick questions: 2.2 hours a week`.
+    - **Calculator (legacy)**: counts present -> the old arithmetic rows
+      (`4/wk x 20 min = 1h 20m`). Kept so old leads render and selftests hold.
+    """
+    quiz = is_quiz(p)
     rows = []
 
     q_min, q_cnt = _int(p.get("hoursQuoteMin")), _int(p.get("hoursQuoteCount"))
-    per = round(q_min / q_cnt) if q_cnt else q_min
-    rows.append({"bucket": "quote", "label": "Quotes and proposals", "minutes": q_min,
-                 "expr": f"{q_cnt}/wk x {per} min = {fmt_duration(q_min)}"})
+    if not quiz:
+        per = round(q_min / q_cnt) if q_cnt else q_min
+        expr = f"{q_cnt}/wk x {per} min = {fmt_duration(q_min)}"
+    else:
+        expr = f"{_bucket_hours(q_min)} hours a week"
+    rows.append({"bucket": "quote", "label": "Quotes and proposals", "minutes": q_min, "expr": expr})
 
     k_min, k_cnt = _int(p.get("hoursQuickMin")), _int(p.get("hoursQuickCount"))
-    per = round(k_min / (k_cnt * 5)) if k_cnt else k_min
-    rows.append({"bucket": "quick", "label": "Quick questions", "minutes": k_min,
-                 "expr": f"{k_cnt}/day x {per} min x 5 days = {fmt_duration(k_min)}"})
+    if not quiz:
+        per = round(k_min / (k_cnt * 5)) if k_cnt else k_min
+        expr = f"{k_cnt}/day x {per} min x 5 days = {fmt_duration(k_min)}"
+    else:
+        expr = f"{_bucket_hours(k_min)} hours a week"
+    rows.append({"bucket": "quick", "label": "Quick questions", "minutes": k_min, "expr": expr})
 
     i_min = _int(p.get("hoursInvoiceMin"))
-    per_day = round(i_min / 5)
-    rows.append({"bucket": "invoice", "label": "Invoicing and chasing", "minutes": i_min,
-                 "expr": f"{per_day} min/day x 5 days = {fmt_duration(i_min)}"})
+    if not quiz:
+        per_day = round(i_min / 5)
+        expr = f"{per_day} min/day x 5 days = {fmt_duration(i_min)}"
+    else:
+        expr = f"{_bucket_hours(i_min)} hours a week"
+    rows.append({"bucket": "invoice", "label": "Invoicing and chasing", "minutes": i_min, "expr": expr})
 
     r_min, r_cnt = _int(p.get("hoursRetypeMin")), _int(p.get("hoursRetypeCount"))
-    per = round(r_min / r_cnt) if r_cnt else r_min
-    rows.append({"bucket": "retype", "label": "Re-typing and calendar", "minutes": r_min,
-                 "expr": f"{r_cnt}/wk x {per} min = {fmt_duration(r_min)}"})
+    if not quiz:
+        per = round(r_min / r_cnt) if r_cnt else r_min
+        expr = f"{r_cnt}/wk x {per} min = {fmt_duration(r_min)}"
+    else:
+        expr = f"{_bucket_hours(r_min)} hours a week"
+    rows.append({"bucket": "retype", "label": "Re-typing and calendar", "minutes": r_min, "expr": expr})
 
     rows.sort(key=lambda r: r["minutes"], reverse=True)
     return rows
+
+
+def score_readout(rows: list[dict]) -> str:
+    """`How you scored your week: quick questions 8 of 10, quotes 7, invoicing 5, re-typing 7.`
+
+    ## Derived, inverted from the curve
+    The page computes `bucket hours = 20 * (avg score / 10)^2`, so the score is
+    `10 * sqrt(hours / 20)` — exact round-trip for 1..10 (score 1 -> 0.2 h = 12 min,
+    5 -> 5 h, 10 -> 20 h). No score fields needed on the person.
+    """
+    parts = []
+    for i, r in enumerate(rows):
+        hours = r["minutes"] / 60
+        score = min(10, max(0, round(10 * (hours / BUCKET_MAX_HOURS) ** 0.5)))
+        name = SCORE_LABELS.get(r["bucket"], r["bucket"])
+        parts.append(f"{name} {score} of 10" if i == 0 else f"{name} {score}")
+    return "How you scored your week: " + ", ".join(parts) + "."
 
 
 def first_name(p: dict) -> str:
@@ -156,9 +220,15 @@ def assemble(p: dict, override_bucket: str | None = None) -> dict:
     tier = tier_from_field(p.get("hoursTier"), hours)
     rows = build_rows(p)
 
+    # ## Tie rule (Kairos, 2026-12-17): no invented biggest line
+    # Sorted-first is NOT "biggest" when the top two buckets are level. In a tie the
+    # email names no biggest line, uses the tie sentence, and defaults the starting
+    # point to quick questions (smallest lift), overridable on the draft card like
+    # any other pick. The page applies the same strict-greater test.
+    tie = len(rows) >= 2 and rows[0]["minutes"] == rows[1]["minutes"]
     bucket = override_bucket if override_bucket in FIX_BLOCKS else None
     if bucket is None:
-        bucket = next((r["bucket"] for r in rows if r["minutes"] > 0), "quick")
+        bucket = "quick" if tie else next((r["bucket"] for r in rows if r["minutes"] > 0), "quick")
     if override_bucket and override_bucket not in FIX_BLOCKS:
         raise ValueError(f"unknown override bucket: {override_bucket}")
 
@@ -166,53 +236,108 @@ def assemble(p: dict, override_bucket: str | None = None) -> dict:
     who = first_name(p)
     hs, ds = fmt_num(hours), fmt_num(days)
 
+    # ## Quiz-era body (Kairos template v2 + Rheta's four edits, 2026-12-17)
+    # - Quiz leads: four bucket estimates (hours a week), the estimate sentence
+    #   ("An estimate, not a timesheet...") and the four-score readout line.
+    # - Legacy calculator leads: the old count x minutes rows, unchanged.
+    # `is_quiz()` decides from the fields themselves (counts are gone post-quiz).
+    quiz = is_quiz(p)
+
+    # ## Forward line (Rheta, 2026-12-17)
+    # Sits below the sign-off on the report tiers; plain text, no scheme, no link
+    # tag — so a forwarded copy leads the new reader back to the calculator and the
+    # "0 http(s) links in the delivered HTML" check still passes.
+    fwd = FORWARD_LINE
+
     if tier == "over40":
         subject = f"{hs} hours a week. That's a staffing problem."
+        # ## Over-40 register (Rheta): cut, don't fix
+        # The heading says "cut first", so the block's opening must not answer with
+        # "The fix:" — one-word lead-in swap keeps the branch in one voice.
+        cut_text = block_text.replace("The fix:", "What that looks like:", 1)
+        # ## Over-40 tie branch (page tie state holds at the ceiling too: all 10s = 80 h)
+        # Same rule as 1to40: level buckets name no "cut first" line; the default pick
+        # stays quick questions. Wording is a placeholder for Rheta's over-40 tie line.
+        if tie:
+            cut_lead = (
+                "The four scores came out level, so there is no single line to cut first. "
+                f"We'd look at {block_label.lower()} first.\n\n"
+            )
+        else:
+            cut_lead = f"The line we would cut first: {block_label.lower()}.\n\n"
         body = (
             f"{who},\n\n"
             f"You came to {hs} hours a week, more than a working week on work nobody invoices. "
             "That's not a time problem. That's a staffing problem, and cutting hours won't fix "
             "it. Cutting work will.\n\n"
-            f"The line we would cut first: {block_label.lower()}.\n\n"
-            f"{block_text}\n\n"
+            f"{cut_lead}"
+            f"{cut_text}\n\n"
             "If you want the full map of what leaves the business and what stays, reply and "
             "we'll walk through it. The Systems Assessment is the paid version of that "
             "conversation.\n\n"
-            f"{OWNER_NAME}\n"
+            f"{OWNER_NAME}\n\n"
+            f"{fwd}\n"
         )
     elif tier == "under1":
         subject = "Your Unbillable Hours Report"
         body = (
             f"{who},\n\n"
-            "You came in under an hour a week. Either your week is already tight, or the "
-            "numbers went in low. If it's the second, reply with the real counts and we'll "
-            "rerun it.\n\n"
+            "You came in under an hour a week. Either your week is already tight, or you "
+            "scored low. If it's the second, reply and we'll run it again.\n\n"
             f"{OWNER_NAME}\n"
         )
     else:
         subject = f"{hs} hours a week, and the one line to fix first"
         lines = "\n".join(f"- {r['label']}: {r['expr']}" for r in rows)
+        if quiz:
+            total_line = f"- **Total: {hs} hours a week, estimated from your ten answers**"
+            estimate_block = (
+                "An estimate, not a timesheet. The size of the number is the point.\n\n"
+                f"{score_readout(rows)}\n\n"
+            )
+        else:
+            total_line = f"- **Total: {hs} hours a week**"
+            estimate_block = ""
+        # ## Tie branch (Kairos's wording)
+        # Level scores -> no "line we would fix first" heading; the tie sentence names
+        # quick questions as the starting point. "biggest first" is dropped too, since
+        # sorting a tie first is not a biggest line.
+        if tie:
+            sit_line = "Here's where they sit.\n\n"
+            lead_in = (
+                "Your four scores came out level, so there is no single biggest line. We'd "
+                f"start with {block_label.lower()}, because it's the one most owners can move "
+                "in a week.\n\n"
+            )
+        else:
+            sit_line = "Here's where they sit, biggest first.\n\n"
+            lead_in = f"### The line we would fix first: {block_label.lower()}\n\n"
         body = (
             f"{who},\n\n"
-            f"You came to {hs} hours a week, about {ds} working days a month. Here is where "
-            f"they sit, biggest first.\n\n"
+            f"You came to {hs} hours a week, about {ds} working days a month. {sit_line}"
             f"{lines}\n"
-            f"- **Total: {hs} hours a week**\n\n"
-            f"### The line we would fix first: {block_label.lower()}\n\n"
+            f"{total_line}\n\n"
+            f"{estimate_block}"
+            f"{lead_in}"
             f"{block_text}\n\n"
             "That's one line, not the whole map. If you want the full picture (all five "
             "handoffs in your office, who touches what, and the 90-day order), that's the "
             "Systems Assessment. Reply to this email and we'll tell you whether it's worth "
             "doing.\n\n"
-            f"{OWNER_NAME}\n"
+            f"{OWNER_NAME}\n\n"
+            f"{fwd}\n"
         )
 
+    # `tie` is returned so the draft card / template can take the tie branch without
+    # recomputing it from `rows` (page, email and override all read this same flag).
     return {
         "tier": tier,
         "bucket": bucket,
+        "tie": tie,
         "bucket_label": block_label,
         "subject": subject,
-        "preheader": "Your four numbers, the biggest one, and what takes it off your plate.",
+        # ## Preheader (Rheta): was written for four typed counts; the quiz asks ten questions
+        "preheader": "Ten questions, four buckets, and the one we'd fix first.",
         "to": ((p.get("emails") or {}).get("primaryEmail")) or "",
         "first_name": who,
         "hours": hours,
@@ -352,6 +477,17 @@ def log_outbound(c: Twenty, person_id: str, title: str, lines: list[str]) -> dic
     return {"note_id": note_id, "linked": linked, "read_back": read_back}
 
 
+def report_note_title(report: dict) -> str:
+    """Timeline title for a sent report: `Sent: report (1to40, quick, 6.2 h)`.
+
+    ## Why the branch in the title
+    Rheta's sequence rule: the report note, the `Sent: nudge (quick)` note and any
+    backfilled `Replied:` note must read as one sequence at a glance, without
+    opening a note to find out which tier/bucket the lead was in.
+    """
+    return f"Sent: report ({report['tier']}, {report['bucket']}, {fmt_num(report['hours'])} h)"
+
+
 def send_report(c: Twenty, person_id: str, report: dict, account: str = SEND_ACCOUNT) -> dict:
     """Send via Composio Resend, then record reportSentAt + reportMessageId on the person.
 
@@ -391,8 +527,10 @@ def send_report(c: Twenty, person_id: str, report: dict, account: str = SEND_ACC
     # ## CRM documentation (Konan): every outbound email leaves a note on the person
     # The note carries the send record and the exact text that went out, so the CRM
     # timeline is the audit trail without opening Resend or this script's logs.
+    # Title comes from `report_note_title()` — `Sent: report (1to40, quick, 6.2 h)` —
+    # so it lines up with `Sent: nudge (quick)` and any backfilled `Replied:` note.
     text_body, _ = _render_email(report["body"])
-    note_title = f"Sent: Unbillable Hours Report ({fmt_num(report['hours'])} h/wk)"
+    note_title = report_note_title(report)
     note_lines = [
         f"Channel: email via Resend (Composio `{account}`)",
         f"From: {SEND_FROM}",
@@ -420,7 +558,19 @@ def send_report(c: Twenty, person_id: str, report: dict, account: str = SEND_ACC
     }
 
 
+# ## Quiz-era selftest sample (quadratic curve, rest at 3)
+# bucket hours = 20 * (score/10)^2: rest 3 -> 1.8 h/bucket (108 min) -> 7.2 h/wk total,
+# 3.9 days/mo. Score readout must come back as "3 of 10".
+QUIZ_SAMPLE = {
+    "name": {"firstName": "Jane", "lastName": "Doe"},
+    "emails": {"primaryEmail": "jane@firm.com"},
+    "unbillableHoursWeek": 7.2, "hoursDaysMonth": 3.9, "hoursTier": "TIER_1_TO_40",
+    "hoursQuoteMin": 108, "hoursQuickMin": 108, "hoursInvoiceMin": 108, "hoursRetypeMin": 108,
+}
+
+
 def _selftest() -> int:
+    # Legacy calculator sample (counts present) — keeps old leads rendering.
     sample = {
         "name": {"firstName": "Jane", "lastName": "Doe"},
         "emails": {"primaryEmail": "jane@firm.com"},
@@ -437,12 +587,57 @@ def _selftest() -> int:
     over = dict(sample, unbillableHoursWeek=90, hoursTier="OVER_40")
     r2 = assemble(over)
     assert r2["tier"] == "over40" and "staffing problem" in r2["body"] and "cut first" in r2["body"]
+    # ## Cold-read fixes (Rheta, 2026-12-17)
+    # 1. 1to40 uses the contraction "Here's where they sit".
+    # 2. over40 answers "cut first" with "What that looks like:", never "The fix:".
+    # 3. Both report tiers end with the forward line under the sign-off.
+    # 4. Still zero `http` in the body (the forward line carries no scheme/link).
+    assert "Here's where they sit" in r["body"] and "Here is where" not in r["body"]
+    assert "What that looks like:" in r2["body"] and "The fix:" not in r2["body"]
+    assert FORWARD_LINE in r["body"] and FORWARD_LINE in r2["body"]
+    assert "http" not in r["body"] and "http" not in r2["body"]
     small = dict(sample, unbillableHoursWeek=0.4, hoursTier="UNDER_1")
     r3 = assemble(small)
     assert r3["tier"] == "under1" and r3["subject"] == "Your Unbillable Hours Report"
     r4 = assemble(sample, override_bucket="invoice")
     assert r4["bucket"] == "invoice" and "day 7" in r4["body"]
-    print(json.dumps({"ok": True, "selftest": "passed", "checks": 4}))
+    # ## Quiz-era assertions (Rheta's four edits + Kairos template v2)
+    # 1. rows are bucket estimates in hours (no count x minutes; no "0/wk" garbage)
+    # 2. total carries ", estimated from your ten answers" + the estimate sentence
+    # 3. score readout line derived from bucket hours / 1.1 round-trips to 2 of 10
+    # 4. under1 wording is the quiz one ("scored low ... run it again"), not counts
+    # 5. preheader is the ten-questions line
+    rq = assemble(dict(QUIZ_SAMPLE))
+    assert rq["tier"] == "1to40" and rq["bucket"] == "quick" and rq["tie"] is True, rq["bucket"]
+    assert "1.8 hours a week" in rq["body"] and "min =" not in rq["body"], rq["body"][:300]
+    assert "**Total: 7.2 hours a week, estimated from your ten answers**" in rq["body"]
+    assert "An estimate, not a timesheet." in rq["body"]
+    assert "How you scored your week:" in rq["body"] and "3 of 10" in rq["body"]
+    assert rq["preheader"].startswith("Ten questions")
+    # ## Tie branch (Kairos): level scores name no biggest line and start at quick
+    assert "Your four scores came out level" in rq["body"]
+    assert "The line we would fix first" not in rq["body"]
+    assert "Here's where they sit, biggest first" not in rq["body"]
+    assert "We'd start with quick questions" in rq["body"]
+    # Non-tie quiz: quick bucket at 8/10 -> 12.8 h (768 min) -> 18.2 h/wk total
+    nt = dict(QUIZ_SAMPLE, hoursQuickMin=768, unbillableHoursWeek=18.2, hoursDaysMonth=9.9)
+    rn = assemble(nt)
+    assert rn["tie"] is False and rn["bucket"] == "quick"
+    assert "The line we would fix first: quick questions" in rn["body"]
+    assert "biggest first" in rn["body"] and "Now here" not in rn["body"]
+    assert "Your four scores came out level" not in rn["body"]
+    # ## Over-40 tie (all sliders 10 -> 80 h/wk, all four buckets 20 h/1200 min)
+    ot = {"name": {"firstName": "Jane"}, "emails": {"primaryEmail": "jane@firm.com"},
+          "unbillableHoursWeek": 80, "hoursDaysMonth": 43.3, "hoursTier": "OVER_40",
+          "hoursQuoteMin": 1200, "hoursQuickMin": 1200, "hoursInvoiceMin": 1200,
+          "hoursRetypeMin": 1200}
+    ro = assemble(ot)
+    assert ro["tier"] == "over40" and ro["tie"] is True and ro["bucket"] == "quick"
+    assert "came out level" in ro["body"] and "line we would cut first" not in ro["body"]
+    assert "What that looks like:" in ro["body"] and "The fix:" not in ro["body"]
+    rq_low = assemble(dict(QUIZ_SAMPLE, unbillableHoursWeek=0.4, hoursTier="UNDER_1"))
+    assert "reply and we'll run it again." in rq_low["body"] and "real counts" not in rq_low["body"]
+    print(json.dumps({"ok": True, "selftest": "passed", "checks": 13}))
     return 0
 
 
