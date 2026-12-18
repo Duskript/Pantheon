@@ -260,8 +260,9 @@ def assemble(p: dict, override_bucket: str | None = None) -> dict:
         # stays quick questions. Wording is a placeholder for Rheta's over-40 tie line.
         if tie:
             cut_lead = (
-                "The four scores came out level, so there is no single line to cut first. "
-                f"We'd look at {block_label.lower()} first.\n\n"
+                "Your four scores came out level, so there is no single line to cut first. "
+                f"We'd start with {block_label.lower()}, because it's the one you can hand "
+                "off first.\n\n"
             )
         else:
             cut_lead = f"The line we would cut first: {block_label.lower()}.\n\n"
@@ -306,8 +307,8 @@ def assemble(p: dict, override_bucket: str | None = None) -> dict:
             sit_line = "Here's where they sit.\n\n"
             lead_in = (
                 "Your four scores came out level, so there is no single biggest line. We'd "
-                f"start with {block_label.lower()}, because it's the one most owners can move "
-                "in a week.\n\n"
+                f"start with {block_label.lower()}, because it's the one you can move in a "
+                "week.\n\n"
             )
         else:
             sit_line = "Here's where they sit, biggest first.\n\n"
@@ -619,6 +620,8 @@ def _selftest() -> int:
     assert "The line we would fix first" not in rq["body"]
     assert "Here's where they sit, biggest first" not in rq["body"]
     assert "We'd start with quick questions" in rq["body"]
+    assert "because it's the one you can move in a week" in rq["body"]
+    assert "most owners" not in rq["body"]
     # Non-tie quiz: quick bucket at 8/10 -> 12.8 h (768 min) -> 18.2 h/wk total
     nt = dict(QUIZ_SAMPLE, hoursQuickMin=768, unbillableHoursWeek=18.2, hoursDaysMonth=9.9)
     rn = assemble(nt)
@@ -634,6 +637,7 @@ def _selftest() -> int:
     ro = assemble(ot)
     assert ro["tier"] == "over40" and ro["tie"] is True and ro["bucket"] == "quick"
     assert "came out level" in ro["body"] and "line we would cut first" not in ro["body"]
+    assert "because it's the one you can hand off first" in ro["body"]
     assert "What that looks like:" in ro["body"] and "The fix:" not in ro["body"]
     rq_low = assemble(dict(QUIZ_SAMPLE, unbillableHoursWeek=0.4, hoursTier="UNDER_1"))
     assert "reply and we'll run it again." in rq_low["body"] and "real counts" not in rq_low["body"]
