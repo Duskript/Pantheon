@@ -32,6 +32,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 LOG = Path.home() / ".hermes" / "logs" / "jev-gate-shadow.jsonl"
+JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"
+JOB_SCRIPT = "jev-triage-shadow.py"
 STALE_AFTER_H = 8
 ESCALATE_P = 0.5
 TOP_ESCALATIONS = 2
@@ -42,6 +44,39 @@ def parse_ts(value: str) -> datetime | None:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
     except (TypeError, ValueError):
         return None
+
+
+def _triage_job_last_ok() -> datetime | None:
+    """## When the triage cron job last ran with status ok.
+
+    ## Why
+    The triage job dedupes signatures: a healthy run with no new failure writes no
+    judgment row. Judging liveness only by the newest judgment would false-alarm
+    after every quiet 6h cycle. `~/.hermes/cron/jobs.json` holds `last_run_at` for
+    the job that actually reads the shadow log, so use that as the heartbeat.
+    """
+    try:
+        data = json.loads(JOBS_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    jobs = data.get("jobs", data) if isinstance(data, dict) else data
+    if isinstance(jobs, dict):
+        jobs = list(jobs.values())
+    best: datetime | None = None
+    for job in jobs or []:
+        if not isinstance(job, dict) or job.get("script") != JOB_SCRIPT:
+            continue
+        if str(job.get("last_status") or "").lower() != "ok":
+            continue
+        try:
+            ts = datetime.fromisoformat(str(job.get("last_run_at")))
+        except (TypeError, ValueError):
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        if best is None or ts > best:
+            best = ts
+    return best
 
 
 def collect(window_hours: float, now: datetime | None = None) -> dict:
@@ -112,6 +147,8 @@ def collect(window_hours: float, now: datetime | None = None) -> dict:
     ]
     escalated.sort(key=lambda r: r.get("needs_human_p") or 0, reverse=True)
 
+    job_ok = _triage_job_last_ok()
+    activity = last if job_ok is None or (last is not None and last >= job_ok) else job_ok
     out.update(
         judgments=judgments,
         distinct=len(distinct),
@@ -122,7 +159,8 @@ def collect(window_hours: float, now: datetime | None = None) -> dict:
         would_escalate=len(escalated),
         escalations=[_signature(r) for r in escalated[:TOP_ESCALATIONS]],
         last_ts=last.isoformat() if last else None,
-        stale=(last is None) or (now - last) > timedelta(hours=STALE_AFTER_H),
+        job_last_ok=job_ok.isoformat() if job_ok else None,
+        stale=(activity is None) or (now - activity) > timedelta(hours=STALE_AFTER_H),
     )
     return out
 

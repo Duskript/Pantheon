@@ -101,7 +101,15 @@ def find_candidates(days: int, min_tools: int, limit: int, exclude: set[str] | N
             params.extend(sorted(exclude))
         rows = con.execute(
             f"""
+            -- ## Candidate display fields (why these columns)
+            -- The hourly cohort agent used to query `state.db` itself to learn
+            -- whether a candidate is `archived`, when it `ended_at`, and when it
+            -- last moved — and guessed a non-existent `created_at` column about
+            -- once per two runs. Printing the three fields on the CANDIDATE line
+            -- (`sessions.archived`, `sessions.ended_at`,
+            -- `sessions.last_activity_at`) removes that ad-hoc SQL entirely.
             SELECT id, source, title, message_count, tool_call_count,
+                   archived, ended_at,
                    CAST(last_activity_at AS INTEGER) AS last_activity_at
             FROM sessions
             WHERE last_activity_at > strftime('%s','now', ?)
@@ -117,12 +125,20 @@ def find_candidates(days: int, min_tools: int, limit: int, exclude: set[str] | N
     out = []
     for r in rows:
         title = (r["title"] or "").strip() or "(untitled session)"
+        # ## Extra display fields
+        # `sessions.archived`, `sessions.ended_at` and `sessions.last_activity_at`
+        # let the agent judge "still live vs finished" straight from the
+        # CANDIDATE line instead of running ad-hoc SQL against `state.db`
+        # (the recurring `no such column: created_at` guess in the cohort job).
         out.append({
             "id": r["id"],
             "source": r["source"],
             "title": title,
             "message_count": r["message_count"],
             "tool_call_count": r["tool_call_count"],
+            "archived": r["archived"],
+            "ended_at": r["ended_at"],
+            "last_activity_at": r["last_activity_at"],
         })
     return out
 
@@ -163,9 +179,26 @@ def main() -> int:
     else:
         print(f"CANDIDATES: {len(candidates)}")
         for c in candidates:
+            # ## CANDIDATE line shape
+            # Keep the prefix identical (`CANDIDATE <id>: <title> (<source>, N
+            # tool calls, M messages)`) and append a bracketed suffix carrying
+            # `archived`, `ended_at` and `last_activity_at` in UTC, so the cohort
+            # agent can tell a finished session from a still-live one without
+            # querying `state.db` at all.
+            ended = c.get("ended_at")
+            ended_s = (
+                datetime.fromtimestamp(float(ended), timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+                if ended else "None"
+            )
+            act = c.get("last_activity_at")
+            act_s = (
+                datetime.fromtimestamp(float(act), timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+                if act else "None"
+            )
             print(
                 f"CANDIDATE {c['id']}: {c['title']} "
-                f"({c['source']}, {c['tool_call_count']} tool calls, {c['message_count']} messages)"
+                f"({c['source']}, {c['tool_call_count']} tool calls, {c['message_count']} messages) "
+                f"[archived={c.get('archived')}, ended_at={ended_s}, last_activity={act_s}]"
             )
 
     if args.log:
