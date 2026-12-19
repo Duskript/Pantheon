@@ -6,6 +6,7 @@ Reachable only from relay-7's Caddy (private Tailscale interface):
 
     POST /api/hooks/twenty              Twenty CRM webhooks (X-Twenty-Webhook-*)
     POST /api/hooks/gumroad/<token>     Gumroad Ping (form-encoded, path token)
+    POST /api/hooks/gmail-push/<token>  Gmail Cloud Pub/Sub push -> gmail_hub.py
     GET  /healthz
 
 Config lives in ~/.hermes/state/hook-bridge.json (re-read on every request so
@@ -25,6 +26,7 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -147,6 +149,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/hooks/gumroad/"):
             token = path.rsplit("/", 1)[-1]
             self._handle_gumroad(config, hermes_base, token, body)
+        elif path.startswith("/api/hooks/gmail-push/"):
+            token = path.rsplit("/", 1)[-1]
+            self._handle_gmail_push(config, token, body)
         else:
             _json_response(self, 404, {"status": "error", "detail": "unknown hook path"})
 
@@ -194,6 +199,42 @@ class Handler(BaseHTTPRequestHandler):
         _log("gumroad event=%s product=%s -> hermes %s" % (payload["event_type"], payload["product"][:60], code))
         _json_response(self, code, {"status": "forwarded", "hermes_status": code,
                                     "event": payload["event_type"]})
+
+    def _handle_gmail_push(self, config: dict, token: str, body: bytes) -> None:
+        """Check the path token, hand the Pub/Sub push body to gmail_hub.py ingest.
+
+        Google Pub/Sub cannot sign Hermes' HMAC route scheme (it authenticates
+        with an OIDC bearer token instead), so the verified path token is what
+        admits the push here; the hub accepts the body only if it decodes to a
+        known mailbox. A 200 acknowledges the push; 5xx makes Pub/Sub retry.
+        """
+        gp = config.get("gmail_push") or {}
+        expected = str(gp.get("path_token") or "")
+        if not expected or not hmac.compare_digest(expected, token):
+            _log("gmail_push: bad path token")
+            _json_response(self, 404, {"status": "error", "detail": "not found"})
+            return
+        hub = str(gp.get("hub_script") or "")
+        py = str(gp.get("python") or "/usr/bin/python3")
+        if not hub:
+            _log("gmail_push: hub_script missing from bridge config")
+            _json_response(self, 500, {"status": "error", "detail": "hub not configured"})
+            return
+        try:
+            proc = subprocess.run([py, hub, "ingest"], input=body,
+                                  capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            _log("gmail_push: hub ingest timed out")
+            _json_response(self, 504, {"status": "error", "detail": "hub timeout"})
+            return
+        out = (proc.stdout or b"").decode("utf-8", "replace")[:300]
+        if proc.returncode == 0:
+            _log("gmail_push -> hub ok: %s" % out[:200])
+            _json_response(self, 200, {"status": "ok", "hub": out[:200]})
+        else:
+            err = (proc.stderr or b"").decode("utf-8", "replace")[:300]
+            _log("gmail_push -> hub rc=%s out=%s err=%s" % (proc.returncode, out[:160], err[:160]))
+            _json_response(self, 500, {"status": "error", "detail": "hub ingest failed"})
 
     def log_message(self, format, *args):  # noqa: A002 - signature required by BaseHTTPRequestHandler
         """Silence per-request access logging (state goes to the bridge log)."""
