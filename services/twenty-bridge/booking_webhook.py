@@ -5,11 +5,12 @@ Listens on the Tailscale interface only (100.115.50.41:8095). Cal.com on relay-7
 posts its BOOKING_CREATED / RESCHEDULED / CANCELLED webhooks here; nothing about
 this surface is public.
 
-    POST /calcom   Cal.com webhook envelope -> Twenty
+    POST /calcom   Cal.com webhook envelope -> Twenty, then a photon push
     GET  /healthz  liveness
 """
 import json
 import os
+import subprocess
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from booking_intake import apply_booking  # noqa: E402
+from booking_intake import apply_booking, extract  # noqa: E402
 from twenty_client import Twenty  # noqa: E402
 
 BIND = os.environ.get("BOOKING_WEBHOOK_BIND", "100.115.50.41")
@@ -28,6 +29,9 @@ LOG = os.path.expanduser("~/.hermes/booking-webhook.log")
 # duplicates) so the payload has to survive somewhere for replay:
 #   python3 booking_intake.py --replay-deadletter
 DEADLETTER = os.path.expanduser("~/.hermes/booking-webhook-deadletter.jsonl")
+# Booking push: one iMessage via `hermes send -t photon` after a successful intake.
+HERMES_BIN = os.path.expanduser("~/.local/bin/hermes")
+NOTIFY_TARGET = "photon"
 
 
 def _deadletter(payload, error: str) -> None:
@@ -49,6 +53,37 @@ def _log(line: str) -> None:
             fh.write("%s %s\n" % (datetime.now(timezone.utc).isoformat(timespec="seconds"), line))
     except Exception:
         pass
+
+
+def _notify(payload: dict, out: dict) -> None:
+    """Push one iMessage after a successful booking intake (best effort only)."""
+    try:
+        b = extract(payload)
+    except Exception as exc:  # never let a notification break intake
+        _log("notify: extract failed: %s" % exc)
+        return
+    kind = str(out.get("kind") or "created")
+    label = {"created": "New booking", "rescheduled": "Booking rescheduled",
+             "cancelled": "Booking cancelled"}.get(kind, "Booking")
+    when = str(b.get("start") or "").strip()
+    who = b.get("name") or "?"
+    email = b.get("email") or "?"
+    etype = b.get("type") or "call"
+    msg = "📅 Cal.com %s — %s <%s>\n%s @ %s%s" % (
+        label, who, email, etype, when or "(no time)",
+        ("\nsrc=%s" % b["src"]) if b.get("src") else "",
+    )
+    try:
+        proc = subprocess.run(
+            [HERMES_BIN, "send", "-t", NOTIFY_TARGET, "--", msg],
+            capture_output=True, text=True, timeout=30,
+        )
+        if proc.returncode != 0:
+            _log("notify: hermes send failed rc=%s %s" % (proc.returncode, (proc.stderr or "")[:200]))
+        else:
+            _log("notify: sent to %s" % NOTIFY_TARGET)
+    except Exception as exc:
+        _log("notify: hermes send error: %s" % exc)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,10 +126,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(out, dict) or not out.get("ok"):
             _deadletter(payload, str((out or {}).get("error") if isinstance(out, dict) else out)[:300])
+        else:
+            _notify(payload, out)
         _log("POST /calcom -> %s" % json.dumps(out)[:600])
         self._json(200, out)
 
-    def log_message(self, fmt, *args):
+    def log_message(self, format, *args):  # noqa: A002 - signature required by BaseHTTPRequestHandler
         pass
 
 

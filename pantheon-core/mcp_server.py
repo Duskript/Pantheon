@@ -1171,12 +1171,12 @@ def god_list() -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 
 @mcp.tool(
-    description="Fused search across all Ichor memory backends (FTS5 keyword + sqlite-vec semantic + Graph relationships + structured events). Returns ranked results with fused relevance scores plus Phase-3 coverage observability: 'returned' (post-dedup, post-cap result count), 'total_matching' (aggregate candidate count across all backends; None if any backend can't count), 'coverage_pct', 'coverage_confidence' (known|partial|unknown), and a 'by_backend' breakdown (per-backend returned/total_matching/coverage_pct/confidence). Unknown coverage is explicit — never silently treated as 100%. Phase 4: every result includes a `rank_reasons` list (e.g. ['hydrated_vector', 'boost_decision_correction']); vector hits are hydrated from cold_events in one batch SQL; an unhydrated vector hit cannot rank #1 when better evidence exists. Weights: fts5=0.40, vector=0.20, graph=0.15, events=0.15, reference=0.10. Spec: ~/pantheon/plans/ichor-athenaeum-god-aware-retrieval-build-spec-v1.md §Phase 3 + §Phase 4. ⚠️ SYSTEM RULE: When Ichor returns both a distilled document and a raw session for the same topic, the distilled document is always ranked higher by design. Use the distilled doc as your primary context — it's the canonical LLM-optimized summary. Only fall back to the raw session if you need more detail than the distilled version provides. Part of the Memory Trait Contract."
+    description="Fused search across all Ichor memory backends. Default lanes when backends='': fts5 (keyword) + graph (typed relationships) + reference (L2) + warm (warm entities) + claims (ichor_claims life facts: status confirmed/hypothesis, zone business/personal/projects/tangent, evidence rows; hits carry id claim:<n>, claim_status, zone). vector/events are opt-in. Returns ranked results with fused relevance scores plus Phase-3 coverage observability: 'returned' (post-dedup, post-cap result count), 'total_matching' (aggregate candidate count across all backends; None if any backend can't count), 'coverage_pct', 'coverage_confidence' (known|partial|unknown), and a 'by_backend' breakdown (per-backend returned/total_matching/coverage_pct/confidence). Unknown coverage is explicit — never silently treated as 100%. Phase 4: every result includes a `rank_reasons` list (e.g. ['hydrated_vector', 'boost_decision_correction']); vector hits are hydrated from cold_events in one batch SQL; an unhydrated vector hit cannot rank #1 when better evidence exists. Weights: fts5=0.09, graph=0.73, reference=0.10, claims=0.30 (extra-weights lane), warm=0.35 (extra-weights lane); vector/events retained for opt-in. Spec: ~/pantheon/plans/ichor-athenaeum-god-aware-retrieval-build-spec-v1.md §Phase 3 + §Phase 4. ⚠️ SYSTEM RULE: When Ichor returns both a distilled document and a raw session for the same topic, the distilled document is always ranked higher by design. Use the distilled doc as your primary context — it's the canonical LLM-optimized summary. Only fall back to the raw session if you need more detail than the distilled version provides. Part of the Memory Trait Contract."
 )
 def ichor_retrieve(
     query: str,
     limit: int = 10,
-    backends: str = "fts5,vector,graph,events",
+    backends: str = "",
     min_score: float = 0.0,
     active_god: str = "",
 ) -> str:
@@ -1188,8 +1188,10 @@ def ichor_retrieve(
     Args:
         query: Natural language search query.
         limit: Maximum results to return (default: 10, max: 50).
-        backends: Comma-separated backend list. Options: fts5, vector, graph, events.
-                  Default: 'fts5,vector,graph,events' (all backends).
+        backends: Comma-separated backend list. Options: fts5, graph, reference,
+                  warm, claims (the defaults when empty), plus opt-in vector, events,
+                  observations, knowledge_pages, person_roots.
+                  Default: '' → hybrid default lanes [fts5, graph, reference, warm, claims].
                   P5a (2026-06-20): 'chroma' → 'vector' — chromadb was removed
                   in P4a, now replaced by sqlite-vec + fastembed BGE-small.
         min_score: Minimum fused score threshold 0.0-1.0 (default: 0.0).
@@ -1227,7 +1229,7 @@ def ichor_retrieve(
         sys.path.insert(0, str(Path.home() / "pantheon"))
         from lib.ichor_hybrid import MemoryTrait  # type: ignore[import-untyped]
 
-        backend_list = [b.strip() for b in backends.split(",") if b.strip()]
+        backend_list = [b.strip() for b in (backends or "").split(",") if b.strip()] or None
         trait = MemoryTrait()
         result = trait.retrieve(
             query=query,

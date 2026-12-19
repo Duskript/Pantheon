@@ -537,13 +537,60 @@ def run(dry_run: bool = True, threshold: float = DEFAULT_THRESHOLD, db_path=None
 # Alias → canonical resolution
 # ---------------------------------------------------------------------------
 
-def resolve(alias: str, db_path=None) -> int | None:
+def _follow_merge(conn, eid):
+    """Follow entities.merged_into chains to the surviving canonical id."""
+    seen = set()
+    cur = eid
+    while cur is not None and cur not in seen:
+        seen.add(cur)
+        row = conn.execute(
+            "SELECT merged_into, status FROM entities WHERE id = ?", (cur,)
+        ).fetchone()
+        if row is None:
+            return cur
+        nxt = row["merged_into"]
+        if not nxt:
+            return cur
+        cur = int(nxt)
+    return cur
+
+
+def _resolve_handle(conn, a: str):
+    """Handle lookup (P0 identity spine): email/phone/domain/github → entity id.
+
+    Shared handles (is_shared=1, a multi-part system's email) resolve to the
+    system node when present, never to a single part.
+    """
+    v = a.strip().lower()
+    rows = conn.execute(
+        "SELECT entity_id, is_shared FROM entity_handles WHERE LOWER(value) = ? LIMIT 20",
+        (v,),
+    ).fetchall()
+    if not rows:
+        return None
+    ids = [int(r["entity_id"]) for r in rows]
+    if len(ids) == 1:
+        return _follow_merge(conn, ids[0])
+    # several holders: prefer an explicit system node, else the first
+    marks = ",".join("?" * len(ids))
+    sysrow = conn.execute(
+        "SELECT id FROM entities WHERE id IN (%s) AND is_system = 1 ORDER BY id LIMIT 1" % marks,
+        ids,
+    ).fetchone()
+    if sysrow is not None:
+        return _follow_merge(conn, int(sysrow["id"]))
+    return _follow_merge(conn, ids[0])
+
+
+def resolve(alias: str, db_path=None, system_id: int | None = None) -> int | None:
     """Resolve any alias/name variant to the canonical entity id.
 
     Lookup order:
+      0. entity_handles exact value (email/phone/domain/github) — P0 identity spine
       1. entity_aliases exact match
       2. entity_aliases case-insensitive match
       3. entities.name exact (case-insensitive), active first
+         (when system_id is given, that system's parts win over other namesakes)
       4. entities.aliases JSON containment
       5. merged entity name → merged_into (survivor)
 
@@ -556,6 +603,13 @@ def resolve(alias: str, db_path=None) -> int | None:
     migrate(path)
     conn = get_conn(path)
     try:
+        try:
+            hid = _resolve_handle(conn, a)
+            if hid is not None:
+                return int(hid)
+        except Exception:  # noqa: BLE001 — entity_handles may not exist yet
+            pass
+
         row = conn.execute(
             "SELECT canonical_entity_id FROM entity_aliases WHERE alias = ? LIMIT 1",
             (a,),
@@ -570,6 +624,15 @@ def resolve(alias: str, db_path=None) -> int | None:
         ).fetchone()
         if row is not None:
             return int(row["canonical_entity_id"])
+
+        if system_id is not None:
+            row = conn.execute(
+                "SELECT id FROM entities WHERE LOWER(name) = LOWER(?) "
+                "AND status = 'active' AND system_id = ? ORDER BY id LIMIT 1",
+                (a, system_id),
+            ).fetchone()
+            if row is not None:
+                return int(row["id"])
 
         row = conn.execute(
             "SELECT id FROM entities WHERE LOWER(name) = LOWER(?) "

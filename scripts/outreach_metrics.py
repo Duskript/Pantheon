@@ -6,9 +6,11 @@
 An append-only event log + a per-variant funnel report, so opener variants can
 be compared on reply rate, positive reply rate and booked rate.
 
-    outreach_metrics.py log --event sent  --handle landmarktattoo --variant A
-    outreach_metrics.py log --event reply --handle landmarktattoo --sentiment positive
+    outreach_metrics.py log --event sent     --handle landmarktattoo --variant A [--text '...']
+    outreach_metrics.py log --event followup --handle landmarktattoo [--text '...']
+    outreach_metrics.py log --event reply    --handle landmarktattoo --sentiment positive [--text '...']
     outreach_metrics.py report [--json]
+    outreach_metrics.py quota            # today's outreach count vs the 10/day cap
 
 ## Store
 
@@ -32,6 +34,7 @@ import json
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 DEFAULT_LOG = Path(
@@ -97,6 +100,7 @@ def _stats(events: list[dict]) -> dict:
     sent: dict[str, set[str]] = defaultdict(set)
     replies: dict[str, set[str]] = defaultdict(set)
     positive: dict[str, set[str]] = defaultdict(set)
+    followups: dict[str, int] = defaultdict(int)
     for e in events:
         handle = str(e.get("handle") or "").lstrip("@").lower()
         if not handle:
@@ -104,6 +108,9 @@ def _stats(events: list[dict]) -> dict:
         if e.get("event") == "sent":
             variant = str(e.get("variant") or "?").upper()
             sent[variant].add(handle)
+        elif e.get("event") == "followup":
+            variant = str(e.get("variant") or "").upper() or _variant_for(events, handle) or "?"
+            followups[variant] += 1
         elif e.get("event") == "reply":
             variant = str(e.get("variant") or "").upper() or _variant_for(events, handle) or "?"
             replies[variant].add(handle)
@@ -118,6 +125,7 @@ def _stats(events: list[dict]) -> dict:
         b = len(sent.get(variant, set()) & booked)
         out[variant] = {
             "sent": s, "replies": r, "positive": p, "booked": b,
+            "followups": followups.get(variant, 0),
             "reply_rate": round(100 * r / s, 1) if s else 0.0,
             "positive_rate": round(100 * p / s, 1) if s else 0.0,
             "booked_rate": round(100 * b / s, 1) if s else 0.0,
@@ -142,12 +150,48 @@ def cmd_log(args: argparse.Namespace) -> int:
         variant = (args.variant or "").upper() or _variant_for(events, handle)
         if variant:
             event["variant"] = variant
-        event["sentiment"] = (args.sentiment or "neutral").lower()
+        if args.event == "reply":
+            event["sentiment"] = (args.sentiment or "neutral").lower()
     if args.note:
         event["note"] = args.note
+    if args.text:
+        event["message"] = args.text[:1000]
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(event, separators=(",", ":")) + "\n")
     print(json.dumps(event, indent=2))
+    return 0
+
+
+def _local_tz() -> ZoneInfo:
+    return ZoneInfo(os.environ.get("OUTREACH_TZ") or "America/Boise")
+
+
+def cmd_quota(args: argparse.Namespace) -> int:
+    """Today's outbound outreach touches (sent + followup) vs the daily cap."""
+    tz = _local_tz()
+    cap = int(args.cap or os.environ.get("OUTREACH_DAILY_CAP") or 10)
+    today = datetime.now(timezone.utc).astimezone(tz).date()
+    sends = followups = replies = 0
+    for e in _read_events(_log_path()):
+        ts = str(e.get("ts") or "")
+        try:
+            when = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(tz)
+        except ValueError:
+            continue
+        if when.date() != today:
+            continue
+        event = e.get("event")
+        if event == "sent":
+            sends += 1
+        elif event == "followup":
+            followups += 1
+        elif event == "reply":
+            replies += 1
+    outreach = sends + followups
+    out = {"date": today.isoformat(), "tz": tz.key, "cap": cap,
+           "outreach_today": outreach, "remaining": max(0, cap - outreach),
+           "sends_today": sends, "followups_today": followups, "replies_today": replies}
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -159,16 +203,17 @@ def cmd_report(args: argparse.Namespace) -> int:
     if not stats:
         print("No outreach events yet. Log one with: outreach_metrics.py log --event sent --handle <h> --variant A")
         return 0
-    print(f"{'variant':8} {'sent':>5} {'replies':>8} {'positive':>9} {'booked':>7} {'reply%':>8} {'pos%':>7} {'booked%':>8}")
+    print(f"{'variant':8} {'sent':>5} {'replies':>8} {'positive':>9} {'booked':>7} {'followups':>9} {'reply%':>8} {'pos%':>7} {'booked%':>8}")
     for v, s in stats.items():
-        print(f"{v:8} {s['sent']:5} {s['replies']:8} {s['positive']:9} {s['booked']:7} "
+        print(f"{v:8} {s['sent']:5} {s['replies']:8} {s['positive']:9} {s['booked']:7} {s['followups']:9} "
               f"{s['reply_rate']:7}% {s['positive_rate']:6}% {s['booked_rate']:7}%")
     total_sent = sum(s["sent"] for s in stats.values())
     total_replies = sum(s["replies"] for s in stats.values())
     total_positive = sum(s["positive"] for s in stats.values())
     total_booked = sum(s["booked"] for s in stats.values())
     if total_sent:
-        print(f"{'ALL':8} {total_sent:5} {total_replies:8} {total_positive:9} {total_booked:7} "
+        total_followups = sum(s["followups"] for s in stats.values())
+        print(f"{'ALL':8} {total_sent:5} {total_replies:8} {total_positive:9} {total_booked:7} {total_followups:9} "
               f"{100 * total_replies / total_sent:7.1f}% {100 * total_positive / total_sent:6.1f}% "
               f"{100 * total_booked / total_sent:7.1f}%")
     return 0
@@ -179,12 +224,17 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     log = sub.add_parser("log", help="append an outreach event")
-    log.add_argument("--event", choices=("sent", "reply"), required=True)
+    log.add_argument("--event", choices=("sent", "followup", "reply"), required=True)
     log.add_argument("--handle", required=True, help="Instagram handle (without @)")
     log.add_argument("--variant", default="", help="opener variant (A-D); inherited on reply")
     log.add_argument("--sentiment", choices=("positive", "neutral", "negative"), default="neutral")
     log.add_argument("--note", default="")
+    log.add_argument("--text", default="", help="the message text (saved as `message`, max 1000 chars)")
     log.set_defaults(func=cmd_log)
+
+    quota = sub.add_parser("quota", help="today's outreach count vs the daily cap")
+    quota.add_argument("--cap", type=int, default=0, help="override the cap (default 10 or $OUTREACH_DAILY_CAP)")
+    quota.set_defaults(func=cmd_quota)
 
     report = sub.add_parser("report", help="per-variant funnel table")
     report.add_argument("--json", action="store_true")
