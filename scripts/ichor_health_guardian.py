@@ -39,6 +39,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -49,31 +51,79 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PANTHEON_ROOT = SCRIPT_DIR.parent
 
 
+def _launcher_tree() -> "tuple[Path, str] | None":
+    """Resolve the Hermes tree the installed ``hermes`` command executes.
+
+    The installer writes a shim (``~/.local/bin/hermes``) that ``exec``s
+    ``<tree>/.hermes/bin/hermes``; symlinked installs point straight at that
+    path. Reading the shim is the only host-local signal that names the tree
+    the gateway service actually runs, so the guardian stops auditing whichever
+    copy of Hermes happened to sit at a hardcoded path. Returns ``(tree,
+    source)`` or ``None`` when the launcher cannot be resolved.
+
+    Why this exists: the previous order preferred
+    ``$HERMES_HOME/runtimes/fleet/hermes-agent``, a runtime tree last written
+    2026-08-19 (Hermes 0.20.0). The live gateway moved to
+    ``$HERMES_HOME/hermes-agent`` (1.0.7), whose plugin system advertises hooks
+    (``on_tool_start``, ``on_session_prompt``) that 0.20.0 does not. Probing the
+    stale tree made the mobile-connector plugin's deliberate fallback look like
+    a missing hook registration forever.
+    """
+    launcher = shutil.which("hermes")
+    if not launcher:
+        return None
+    try:
+        target = Path(launcher).resolve()
+    except OSError:
+        return None
+    head = ""
+    if target.is_file():
+        try:
+            head = target.read_text(encoding="utf-8", errors="ignore")[:8192]
+        except OSError:
+            head = ""
+    for match in re.finditer(r"(/[^\s\"']+?)/(?:\.hermes/)?bin/hermes\b", head):
+        root = Path(match.group(1))
+        if (root / "hermes_cli" / "__init__.py").is_file():
+            return root, f"hermes launcher shim ({launcher})"
+    for parent in target.parents:
+        if (parent / "hermes_cli" / "__init__.py").is_file():
+            return parent, f"hermes launcher target ({launcher})"
+    return None
+
+
 def _resolve_hermes_agent_root() -> tuple[Path, str]:
     """Locate the Hermes tree this host actually RUNS, not the nearest copy.
 
-    This used to be hardcoded to ``PANTHEON_ROOT / "hermes-agent"`` -- the
-    vendored 0.17.0 checkout inside Pantheon's own git. The fleet runs 0.20.0
-    from ``~/.hermes/runtimes/fleet/hermes-agent``, so the guardian was
-    importing ``hermes_cli.plugins`` from a tree no god executes and auditing an
-    implementation that was not running. A probe against a dead tree cannot
-    detect a live failure; that is the "reports success while doing nothing"
-    class this whole audit is about.
+    The guardian imports ``hermes_cli.plugins`` from this tree to audit the
+    plugin/hook contract, so a probe against a dead tree cannot detect a live
+    failure -- nor can it avoid reporting failures the live core does not have.
 
     Resolution order, first hit wins:
         1. ``HERMES_AGENT_ROOT`` env override (explicit wins, always).
-        2. ``$HERMES_HOME/runtimes/fleet/hermes-agent`` -- the live fleet runtime.
-        3. ``~/.hermes/hermes-agent`` -- the entrypoint tree.
-        4. the vendored Pantheon checkout (last resort; reported, never silent).
+        2. the tree the ``hermes`` launcher on PATH executes (the live install).
+        3. ``$HERMES_HOME/hermes-agent`` -- the installer's default tree.
+        4. ``$HERMES_HOME/runtimes/fleet/hermes-agent`` -- fleet runtime tree.
+        5. the vendored Pantheon checkout (last resort; reported, never silent).
 
     A candidate only counts if it really contains ``hermes_cli/__init__.py``.
     """
     hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
-    candidates = (
+    candidates: list[tuple[str | None, str]] = [
         (os.environ.get("HERMES_AGENT_ROOT"), "HERMES_AGENT_ROOT env override"),
-        (str(hermes_home / "runtimes" / "fleet" / "hermes-agent"), "live fleet runtime"),
-        (str(Path.home() / ".hermes" / "hermes-agent"), "entrypoint tree"),
-        (str(PANTHEON_ROOT / "hermes-agent"), "vendored pantheon checkout"),
+    ]
+    launcher = _launcher_tree()
+    if launcher is not None:
+        candidates.append((str(launcher[0]), launcher[1]))
+    candidates.extend(
+        [
+            (str(hermes_home / "hermes-agent"), "hermes install tree"),
+            (
+                str(hermes_home / "runtimes" / "fleet" / "hermes-agent"),
+                "fleet runtime tree",
+            ),
+            (str(PANTHEON_ROOT / "hermes-agent"), "vendored pantheon checkout"),
+        ]
     )
     for raw, label in candidates:
         if not raw:
@@ -98,6 +148,38 @@ for _path in (str(PANTHEON_ROOT), str(HERMES_AGENT_ROOT)):
     sys.path.insert(0, _path)
 
 sys.path.insert(0, str(SCRIPT_DIR))
+
+
+def _runtime_site_packages() -> list[str]:
+    """Dependency dirs of the installed Hermes runtime, newest first.
+
+    The gateway launches through the runtime launcher, which puts the Hermes
+    runtime's own site-packages (ruamel, yaml, ...) on sys.path. A bare
+    ``python3`` from cron does not: importing ``hermes_cli.plugins`` from the
+    live tree then raised ``ModuleNotFoundError: No module named 'ruamel'`` and
+    the guardian reported Context Engine and Pantheon Hooks as dead -- an
+    interpreter artefact, not a system fault. These dirs are appended LAST so
+    they only fill in missing dependencies and can never shadow the live tree
+    that was just placed first on sys.path.
+    """
+    hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    patterns = (
+        "installs/*/pm-runtime/generations/*/lib/python3*/site-packages",
+        "installs/*/environments/*/venv/lib/python3*/site-packages",
+    )
+    found: list[tuple[float, str]] = []
+    for pattern in patterns:
+        for site in hermes_home.glob(pattern):
+            try:
+                found.append((site.stat().st_mtime, str(site)))
+            except OSError:
+                continue
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+for _site in _runtime_site_packages():
+    if _site not in sys.path:
+        sys.path.append(_site)
 from comparison_report import DEFAULT_COMPARISON_DIR, summarize_comparison_logs
 
 DEFAULT_HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
@@ -134,6 +216,16 @@ def _status(component: str, healthy: "bool | str", detail: str, **extra: Any) ->
 
 
 def probe_ichor_mcp() -> dict[str, Any]:
+    """Probe the Ichor memory surface: health aggregate, stats and audit trail.
+
+    The health verdict comes from ``ichor_health()``. Since 2026-09-20 that
+    aggregate counts only the lanes the default ``retrieve()`` call runs
+    (``fts5``, ``graph``, ``reference``, ``warm``, ``claims``); the opt-in
+    lanes (``vector``, ``events``) are reported per-lane with
+    ``"opt_in": true``. Any opt-in lane that is down is still named in the
+    detail string so it stays visible in the report without turning the whole
+    memory surface red.
+    """
     try:
         from lib import ichor_mcp
 
@@ -147,6 +239,16 @@ def probe_ichor_mcp() -> dict[str, Any]:
             f"folds={stats.get('fold_count', 0)} expands={stats.get('expand_count', 0)} "
             f"audit={audit.get('count', 0)}"
         )
+        # Opt-in lanes are excluded from ichor_health's aggregate, so name any
+        # that are down here: visible in the report, never counted as a fault.
+        lanes = (health.get("trait_health") or {}).get("backends") or {}
+        opt_in_down = sorted(
+            name
+            for name, lane in lanes.items()
+            if isinstance(lane, dict) and lane.get("opt_in") and not lane.get("healthy")
+        )
+        if opt_in_down:
+            detail += f" (opt-in lanes down: {', '.join(opt_in_down)} — not counted)"
         return _status(
             "Ichor MCP",
             bool(healthy),
@@ -296,79 +398,109 @@ def _plugin_manager() -> "tuple[Any, dict[str, str]]":
     return manager, failures
 
 
+def _host_valid_hooks() -> "set[str] | None":
+    """Lifecycle hook names the live Hermes core actually fires (VALID_HOOKS).
+
+    ``None`` means the live tree could not tell us -- the probe then skips the
+    "core will never fire this" check instead of guessing.
+    """
+    try:
+        from hermes_cli import plugins as _plugins
+    except Exception:
+        return None
+    hooks = getattr(_plugins, "VALID_HOOKS", None)
+    if not hooks or isinstance(hooks, (str, bytes)):
+        return None
+    try:
+        return {str(name) for name in hooks}
+    except TypeError:
+        return None
+
+
 def probe_pantheon_hooks() -> dict[str, Any]:
     """Probe the lifecycle hooks the *deployed* plugins actually register.
 
-    The previous version hardcoded the ``pantheon-core`` plugin name and the
-    ``~/.hermes/hooks/pantheon-core`` directory. That plugin is a Phase-B
-    prototype that ships in Pantheon's vendored 0.17.0 checkout and is NOT
-    installed in the fleet, so the probe reported a permanent false death for a
-    component that does not exist here. This version asks the live plugin
-    manager which plugins declare lifecycle hooks in their manifest and checks
-    that each declared hook was really registered: a contract that adapts as the
-    fleet's plugin set changes, and that still fails loudly when a *deployed*
-    plugin half-registers.
+    Contract: every hook an ACTIVE plugin registered must be a hook the live
+    core will fire (``VALID_HOOKS``). A name the core never invokes is a real
+    fault -- the callback is dead code that silently never runs.
+
+    Manifest ``provides_hooks`` is deliberately NOT treated as a registration
+    contract. Hermes's own ``plugin doctor`` downgrades "declared but not
+    registered" to a warning because plugins legitimately register a subset of
+    what they declare, and the legacy ``hooks:`` manifest spelling is used for
+    non-hook capabilities:
+
+      * ``hermes-mobile-app-connector`` registers ``on_tool_start`` instead of
+        ``pre_tool_call`` when the core offers it, and registers the
+        session-prompt hooks only where the gateway fires them.
+      * ``ichor`` is a memory-provider plugin (exclusive, not hook-loaded) that
+        lists its provider callbacks in the legacy field.
+      * ``vaultwarden`` lists ``register_secret_source`` -- a registration
+        call, not a lifecycle hook.
+
+    Comparing that metadata field against ``hooks_registered`` reported three
+    healthy plugins as dead and buried the signal this probe exists for.
     """
     try:
         manager, load_failures = _plugin_manager()
         plugins = getattr(manager, "_plugins", {}) or {}
+        valid = _host_valid_hooks()
 
-        declared: dict[str, list[str]] = {}
+        hook_bearing: dict[str, list[str]] = {}
+        unknown: dict[str, list[str]] = {}
         for key, plugin in plugins.items():
-            manifest = getattr(plugin, "manifest", None)
-            hooks = list(getattr(manifest, "provides_hooks", None) or [])
-            if hooks:
-                declared[key] = hooks
+            if getattr(plugin, "error", None):
+                continue  # not active here: disabled, not enabled, exclusive
+            registered = [str(name) for name in (getattr(plugin, "hooks_registered", []) or [])]
+            if not registered:
+                continue
+            hook_bearing[key] = sorted(set(registered))
+            if valid is not None:
+                bad = sorted(set(registered) - valid)
+                if bad:
+                    unknown[key] = bad
 
-        if not declared:
+        if not hook_bearing:
             return _status(
                 "Pantheon Hooks",
                 "n/a",
-                f"no deployed plugin declares lifecycle hooks in its manifest "
-                f"({len(plugins)} plugins discovered, none with provides_hooks) "
-                f"— hook contract not applicable to this deployment",
+                f"no active deployed plugin registers lifecycle hooks "
+                f"({len(plugins)} plugins discovered) — hook contract not applicable to this deployment",
                 discovered=len(plugins),
                 load_failures=load_failures,
             )
 
-        missing: dict[str, list[str]] = {}
-        for key, hooks in declared.items():
-            registered = set(getattr(plugins[key], "hooks_registered", []) or [])
-            gap = sorted(set(hooks) - registered)
-            if gap:
-                missing[key] = gap
-
-        if missing:
+        if unknown:
             detail = "; ".join(
-                f"{key} declared but not registered: {', '.join(gap)}"
-                for key, gap in missing.items()
+                f"{key} registered hook(s) the live core never fires: {', '.join(bad)}"
+                for key, bad in sorted(unknown.items())
             )
             return _status(
                 "Pantheon Hooks",
                 False,
                 detail,
-                declared=declared,
+                registered=hook_bearing,
+                unknown=unknown,
                 load_failures=load_failures,
             )
 
         detail = (
-            f"{len(declared)} plugin(s) register every declared hook: "
-            + ", ".join(f"{key} ({len(declared[key])})" for key in sorted(declared))
+            f"{len(hook_bearing)} active plugin(s) register lifecycle hooks the live core fires: "
+            + ", ".join(f"{key} ({len(hook_bearing[key])})" for key in sorted(hook_bearing))
         )
         if load_failures:
-            # A plugin that cannot load at all is a stronger fault than a hook
-            # mismatch, and it is otherwise invisible: the fleet just runs
-            # without the plugin. Report it instead of staying quiet.
+            # A plugin that cannot load at all is invisible otherwise: the fleet
+            # just runs without it. Report it instead of staying quiet.
             failed = "; ".join(f"{key} ({error})" for key, error in sorted(load_failures.items()))
             return _status(
                 "Pantheon Hooks",
                 "warning",
                 f"{detail}; {len(load_failures)} plugin(s) failed to load: {failed}",
-                declared=declared,
+                registered=hook_bearing,
                 load_failures=load_failures,
             )
         return _status(
-            "Pantheon Hooks", True, detail, declared=declared, load_failures=load_failures
+            "Pantheon Hooks", True, detail, registered=hook_bearing, load_failures=load_failures
         )
     except Exception as exc:
         return _status("Pantheon Hooks", False, f"{type(exc).__name__}: {exc}")

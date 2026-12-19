@@ -195,6 +195,12 @@ WEIGHTS = {
     "reference": 0.10,  # revived 2026-09-20 (L2ReferenceBackend)
 }
 
+# Lanes the default retrieve() call does NOT run: they stay registered and
+# weighted for explicit ``backends=["vector"]`` / ``["events"]`` calls, but a
+# failure in one of them must not report the whole memory system unhealthy
+# (see health_check()).
+OPT_IN_BACKENDS = frozenset({"vector", "events"})
+
 # Hindsight upgrade (Phase 4): extra weights for optional backends. These are
 # applied ONLY when the backend is present in the candidate pool, and never
 # mutate the exported WEIGHTS dict — the C2 weight-drift gate (which pins
@@ -210,6 +216,9 @@ _EXTRA_BACKEND_WEIGHTS = {
     # lane scored 0.0 and contributed zero top-k results (measured: it was
     # attempted on all 70 queries and surfaced nothing).
     "warm": 0.35,
+    # Truth-ladder claims lane (Ichor Life P1): confirmed facts about Konan's
+    # life/business/people. Opt-in weights dict so the C2 WEIGHTS pin stays intact.
+    "claims": 0.30,
 }
 
 
@@ -1908,6 +1917,17 @@ class HybridScorer:
             logger.debug("WarmEntitiesBackend not available: %s", exc)
             self._warm = None
 
+        # Claims lane (Ichor Life P1): ichor_claims truth-ladder facts.
+        self._claims = None
+        try:
+            if os.environ.get("ICHOR_CLAIMS_ENABLED", "true").strip().lower() != "false":
+                from lib.ichor_claims_backend import ClaimsBackend
+                self._claims = ClaimsBackend(db_path=str(_ICHOR_DB))
+                self._backends["claims"] = self._claims
+        except Exception as exc:
+            logger.debug("ClaimsBackend not available: %s", exc)
+            self._claims = None
+
         # Hindsight upgrade (Phase 4/8): optional backends registered when
         # their env flags are not explicitly disabled (rollback without a
         # service restart). They are only QUERIED when a caller explicitly
@@ -2046,7 +2066,7 @@ class HybridScorer:
             # neither graph edges nor events, so that metric is structurally blind
             # to this lane — its own profile is the evidence (70/70 queries return
             # curated rows, 18 ms mean).
-            backends = ["fts5", "graph", "reference", "warm"]
+            backends = ["fts5", "graph", "reference", "warm", "claims"]
         elif isinstance(backends, str):
             # Legacy callers may pass a comma-separated string.
             backends = [b.strip() for b in backends.split(",") if b.strip()]
@@ -2454,28 +2474,42 @@ class HybridScorer:
         }
 
     def health_check(self) -> Dict[str, Any]:
-        """Check health of all backends."""
+        """Check health of all backends.
+
+        ``healthy`` aggregates only the lanes the default ``retrieve()`` call
+        runs. ``OPT_IN_BACKENDS`` (``vector``, ``events``) were dropped from the
+        default lane list on 2026-09-20 after measurement -- they stay
+        registered and weighted for explicit ``backends=[...]`` calls, but a
+        failure there is reported per-lane with ``"opt_in": True`` and must not
+        turn the whole memory system red. Before this, an uninstalled
+        ``sqlite-vec`` in the probing interpreter kept ``ichor_health`` at
+        ``healthy=False`` forever for a lane no default query touches.
+        """
         health: Dict[str, Any] = {}
         all_healthy = True
         for name, be in self._backends.items():
+            opt_in = name in OPT_IN_BACKENDS
             try:
                 ok = be.health()
                 health[name] = {
                     "healthy": ok,
                     "label": BACKEND_NAMES.get(name, name),
                     "weight": _active_weights().get(name, 0),
+                    "opt_in": opt_in,
                 }
-                if not ok:
+                if not ok and not opt_in:
                     all_healthy = False
             except Exception as exc:
-                health[name] = {"healthy": False, "error": str(exc)}
-                all_healthy = False
+                health[name] = {"healthy": False, "error": str(exc), "opt_in": opt_in}
+                if not opt_in:
+                    all_healthy = False
 
         return {
             "healthy": all_healthy,
             "backends": health,
             "total_backends": len(self._backends),
             "healthy_count": sum(1 for v in health.values() if v.get("healthy")),
+            "opt_in_backends": sorted(n for n in self._backends if n in OPT_IN_BACKENDS),
         }
 
 

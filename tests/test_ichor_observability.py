@@ -143,26 +143,91 @@ class TestHealthGuardian(unittest.TestCase):
         self.assertIn('no-such-engine', broken['detail'])
         self.assertIn('plugin engines available', broken['detail'])
 
-    def test_probe_pantheon_hooks_catches_a_declared_hook_that_never_registered(self) -> None:
-        """A deployed plugin must register every hook its manifest promises."""
-        mod = _load_module(GUARDIAN, 'guardian_hooks')
+    def test_probe_pantheon_hooks_allows_a_manifest_subset_registration(self) -> None:
+        """Declared hooks the plugin deliberately does not register are not a fault.
+
+        Hermes's own plugin doctor downgrades "manifest declares hook X but
+        registration did not add it" to a warning, because plugins register a
+        subset of what they declare by design: the mobile connector prefers
+        fail-open ``on_tool_start`` over ``pre_tool_call`` when the core offers
+        it, and registers session-prompt hooks only where the gateway fires
+        them. Treating that metadata gap as a death reported three healthy
+        plugins as broken forever.
+        """
+        mod = _load_module(GUARDIAN, 'guardian_hooks_subset')
 
         class FakeManifest:
-            provides_hooks = ['pre_tool_call', 'post_tool_call']
+            provides_hooks = ['pre_tool_call', 'on_tool_start']
 
         class FakePlugin:
             manifest = FakeManifest()
-            hooks_registered = ['pre_tool_call']
+            hooks_registered = ['on_tool_start']
+
+        class FakeManager:
+            _plugins = {'hermes-mobile-app-connector': FakePlugin()}
+
+        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), {})), \
+                patch.object(mod, '_host_valid_hooks', return_value={'pre_tool_call', 'on_tool_start'}):
+            result = mod.probe_pantheon_hooks()
+
+        self.assertEqual(result['status'], 'ok')
+        self.assertIn('hermes-mobile-app-connector', result['detail'])
+
+    def test_probe_pantheon_hooks_catches_a_registered_hook_the_core_never_fires(self) -> None:
+        """A registered hook name outside the live core's VALID_HOOKS is a real fault.
+
+        The core will never invoke that callback, so the plugin silently does
+        nothing. This is the half-broken registration the probe exists to
+        catch now that manifest metadata is no longer treated as a contract.
+        """
+        mod = _load_module(GUARDIAN, 'guardian_hooks_unknown')
+
+        class FakeManifest:
+            provides_hooks = ['pre_tool_call']
+
+        class FakePlugin:
+            manifest = FakeManifest()
+            hooks_registered = ['pre_tool_call', 'made_up_hook']
 
         class FakeManager:
             _plugins = {'half-broken': FakePlugin()}
 
-        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), {})):
+        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), {})), \
+                patch.object(mod, '_host_valid_hooks', return_value={'pre_tool_call'}):
             result = mod.probe_pantheon_hooks()
 
         self.assertEqual(result['status'], 'dead')
         self.assertIn('half-broken', result['detail'])
-        self.assertIn('post_tool_call', result['detail'])
+        self.assertIn('made_up_hook', result['detail'])
+
+    def test_probe_pantheon_hooks_ignores_plugins_that_are_not_active(self) -> None:
+        """A plugin with a load error (disabled, exclusive, not enabled) is not audited.
+
+        ``ichor`` is an exclusive memory-provider plugin: it appears in the
+        plugin manager with ``error='exclusive plugin — activate via
+        <category>.provider config'`` and registers its callbacks through the
+        memory-provider path, so it has no entries in ``hooks_registered``.
+        Counting it as a declared-but-unregistered hook failure was a false
+        alarm about a plugin that is active through a different mechanism.
+        """
+        mod = _load_module(GUARDIAN, 'guardian_hooks_inactive')
+
+        class FakeManifest:
+            provides_hooks = ['on_memory_write']
+
+        class FakePlugin:
+            manifest = FakeManifest()
+            hooks_registered = []
+            error = 'exclusive plugin — activate via memory.provider config'
+
+        class FakeManager:
+            _plugins = {'ichor': FakePlugin()}
+
+        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), {})), \
+                patch.object(mod, '_host_valid_hooks', return_value={'pre_tool_call'}):
+            result = mod.probe_pantheon_hooks()
+
+        self.assertEqual(result['status'], 'n/a')
 
     def test_probe_pantheon_hooks_warns_when_a_deployed_plugin_cannot_load(self) -> None:
         """A plugin that fails to load is invisible otherwise — the fleet just
@@ -180,7 +245,8 @@ class TestHealthGuardian(unittest.TestCase):
             _plugins = {'good-plugin': FakePlugin()}
 
         failures = {'broken-plugin': 'register() takes 0 positional arguments but 1 was given'}
-        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), failures)):
+        with patch.object(mod, '_plugin_manager', return_value=(FakeManager(), failures)), \
+                patch.object(mod, '_host_valid_hooks', return_value={'pre_tool_call'}):
             result = mod.probe_pantheon_hooks()
 
         self.assertEqual(result['status'], 'warning')
