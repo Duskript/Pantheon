@@ -256,15 +256,14 @@ class TestProductionScheduleCronRule(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matched.then.get("dispatch_workflow"), "morning-briefing")
 
     def test_real_rule_with_failing_match_falls_through_to_next(self):
-        """If we fire a cron event for a rule_id that doesn't exist
-        (subject != any rule's id), we should not match anything
-        OTHER than the real rule (assuming subject doesn't match the
-        rule's `when:`).
+        """A cron event addressed to an unknown rule_id matches NO rule.
 
-        Actually: the real rule has no `subject` condition — it
-        matches on event_type alone. So any schedule.cron event
-        will match daily-morning-briefing. That's the documented
-        behavior: one rule per cron pattern in this v1."""
+        2026-12-20: schedule.cron events are now scoped by their
+        payload["rule_id"] (Rule.matches). Before this, every
+        schedule.cron rule matched every cron event and the first one
+        in file order (daily-morning-briefing) stole the 15:00/21:00 UTC
+        slots that belong to social-content-twice-daily.
+        """
         rule = next(
             (r for r in self.engine.rules._rules if r.id == "daily-morning-briefing"),
             None,
@@ -274,23 +273,32 @@ class TestProductionScheduleCronRule(unittest.IsolatedAsyncioTestCase):
         ev = eng.Event(
             type="schedule.cron",
             source="cron",
-            subject="some-other-rule",  # doesn't match the rule's id
+            subject="some-other-rule",  # doesn't match any rule's id
             payload={"rule_id": "some-other-rule"},
             is_external=True,
         )
-        # The rule DOES match (no subject condition) — that means
-        # friday-deploy-reminder is shadowed by daily-morning-briefing
-        # for the 7am slot. That's a known v1 limitation, NOT a 2.2
-        # bug. We assert the documented behavior.
+        matched = self.engine.rules.match(ev)
+        self.assertIsNone(matched)
+
+    def test_schedule_cron_event_matches_only_its_own_rule(self):
+        """A cron event for daily-morning-briefing binds to that rule, not
+        to whichever schedule.cron rule happens to load first."""
+        rule = next(
+            (r for r in self.engine.rules._rules if r.id == "daily-morning-briefing"),
+            None,
+        )
+        if rule is None:
+            self.skipTest("daily-morning-briefing rule not present")
+        ev = eng.Event(
+            type="schedule.cron",
+            source="cron",
+            subject="daily-morning-briefing",
+            payload={"rule_id": "daily-morning-briefing", "expression": "0 7 * * 1-5"},
+            is_external=True,
+        )
         matched = self.engine.rules.match(ev)
         self.assertIsNotNone(matched)
-        # First-match wins. With both rules having event_type=schedule.cron,
-        # whichever loads first wins.
-        self.assertIn(
-            matched.id,
-            ("daily-morning-briefing", "friday-deploy-reminder"),
-            f"unexpected rule matched: {matched.id}",
-        )
+        self.assertEqual(matched.id, "daily-morning-briefing")
 
 
 # ===========================================================================

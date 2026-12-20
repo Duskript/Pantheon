@@ -285,6 +285,20 @@ class Rule:
         )
 
     def matches(self, event: Event) -> bool:
+        # The CronScheduler fires exactly one rule per cron boundary and puts
+        # the originating rule id in payload["rule_id"] (also in subject).
+        # `when.expression` is skipped during matching (see _match_condition),
+        # so without this guard every schedule.cron rule matches every cron
+        # event and the first one in file order steals the others' slots —
+        # observed: social-content-twice-daily's 15:00/21:00 UTC fires
+        # running daily-morning-briefing instead.
+        if event.type == "schedule.cron":
+            fired_for = None
+            if isinstance(event.payload, dict):
+                fired_for = event.payload.get("rule_id")
+            fired_for = fired_for or event.subject
+            if fired_for and fired_for != self.id:
+                return False
         return _match_condition(self.when, event)
 
 
