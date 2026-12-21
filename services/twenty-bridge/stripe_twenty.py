@@ -101,6 +101,24 @@ def money(cents):
     return {'amountMicros':cents*10000,'currencyCode':'USD'}
 
 
+def paid_cents(invoice):
+    """Cash actually paid on one invoice, in cents.
+
+    `amount_paid` is the normal source, but Stripe leaves it at 0 on invoices
+    marked paid out of band (check/transfer): status becomes `paid` and an
+    invoice_payment row carries the money instead. Reconcile from those rows
+    only for that case so ordinary card/ACH invoices keep costing zero calls.
+    """
+    if invoice['status'] == 'void':
+        return 0
+    if invoice['amount_paid']:
+        return invoice['amount_paid']
+    if invoice['status'] != 'paid':
+        return 0
+    rows = stripe('invoice_payments?invoice=' + invoice['id'] + '&limit=20')['data']
+    return sum(r.get('amount_paid') or 0 for r in rows if r.get('status') == 'paid')
+
+
 def summary(rows,oid,customer,contract):
     due = paid = 0
     stages = set()
@@ -120,7 +138,7 @@ def summary(rows,oid,customer,contract):
         if status == 'open':
             due += v['amount_remaining']
         if status in ('open','paid','uncollectible'):
-            paid += v['amount_paid']
+            paid += paid_cents(v)
         lines.append(f"{stage}: {v.get('number') or v['id']} | {status} | ${v['total']/100:,.2f} | https://dashboard.stripe.com/invoices/{v['id']}")
     return {'stripeInvoiceId':latest['id'],'stripeInvoiceStatus':latest['status'],
             'stripeInvoices':'\n'.join(lines),'stripePaid':money(paid),'stripeDue':money(due),
