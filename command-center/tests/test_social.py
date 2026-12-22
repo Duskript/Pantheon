@@ -156,6 +156,16 @@ class SocialTests(unittest.TestCase):
             social._sync_phone_targets(waiting2)
         self.assertEqual(pipeline.find_draft("post1")["status"], "posted")
 
+    def test_targets_preserve_verified_facebook_when_switching_to_personal_linkedin(self):
+        draft = {"surface": "konan-linkedin", "platform": "personal linkedin",
+                 "publish_results": [
+                     {"surface": "theoforge-facebook", "platform": "business facebook", "label": "TheoForge Facebook", "status": "posted", "url": "https://facebook.test/1"},
+                     {"surface": "konan-linkedin", "platform": "personal linkedin", "label": "Konan LinkedIn", "status": "pending"},
+                 ]}
+        targets = social._targets_for(draft)
+        self.assertEqual([(t["surface"], t["status"]) for t in targets],
+                         [("konan-linkedin", "pending"), ("theoforge-facebook", "posted")])
+
     def test_konan_personal_surface_stays_single_destination(self):
         draft = self._ready_draft()
         pipeline.update_draft("post1", surface="konan-linkedin", platform="personal linkedin")

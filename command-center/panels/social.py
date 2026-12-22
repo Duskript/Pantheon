@@ -361,6 +361,12 @@ def _targets_for(draft: dict) -> list[dict]:
     for target in base:
         if target["surface"] in previous:
             target.update(previous[target["surface"]])
+    # Keep already-verified destinations when a follow-up retry switches the
+    # remaining destination (e.g. LinkedIn company page -> personal profile).
+    seen = {t.get("surface") for t in base}
+    for surface, old in previous.items():
+        if surface not in seen and old.get("status") == "posted":
+            base.append(old)
     return base
 
 
