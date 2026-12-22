@@ -38,6 +38,7 @@ import re
 import sqlite3
 import sys
 import threading
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pipeline
@@ -47,7 +48,7 @@ from panels import _common as c
 
 ID = "social"
 TITLE = "Social"
-SUBTITLE = "Morning slate · draft approval · queue · calendar"
+SUBTITLE = "Morning slate · drafts · graphic approval"
 ICON = "spark"
 ORDER = 10
 TTL = 20
@@ -87,12 +88,20 @@ Operator image note: {note}
 Generation: {generation}
 
 Use your installed social graphics skills. Read the social-media-skills/image-prompt router and
-design/social-comp-design first, then the maker that fits (quote-cards-and-text-graphics,
-infographic-and-data-viz, nano-banana or flux). Do not use the older comp HTML routine.
+design/social-comp-design first for the visual direction. Do not use the older comp HTML routine.
 Create exactly TWO visually distinct graphics for this topic, sized for {surface}, with legible
 on-image text, brand-safe contrast and no invented claims/quotes. Do not include an offer unless
 promo_tier permits it. Save the actual rendered files under {media_dir}; use unique filenames
 containing {post_id} and generation {generation}. Do NOT edit the post body or publish anything.
+
+IMAGE ENGINE ORDER — STRICT:
+1. PRIMARY: Codex image generation. Follow your installed codex-image-generation skill (or run
+   `python3 /home/konan/pantheon/scripts/social_image_fallback.py --prompt "<full art prompt>" --out "<png>" --aspect "<ratio>"`).
+   The wrapper tries Codex first. Use Codex for BOTH options whenever it works.
+2. FALLBACK ONLY: if Codex fails, is rate-limited, unavailable or returns no valid image, use the
+   free Cloudflare Workers AI FLUX.1 schnell fallback by adding `--provider cloudflare` to that
+   wrapper, or let its default fallback run after the Codex attempt. Never use Cloudflare first
+   because it is faster or easier. Record the actual provider in each option.
 
 Read {draft_path} if present to understand the copy. Write a SEPARATE atomically merged record to
 {graphics_path} (never put this JSON inside media):
@@ -100,17 +109,19 @@ Read {draft_path} if present to understand the copy. Write a SEPARATE atomically
   "options": [
     {{"id": "a", "generation": {generation}, "image": "media/<file-a>.png",
       "alt": "concise useful alt text", "sha256": "<actual sha256sum of the saved file>",
-      "size": <actual byte size>, "skill": "social-media-skills/social-comp-design + <maker>",
-      "verified": true, "visual_checked": true, "verified_at": "<UTC ISO>"}},
+      "size": <actual byte size>, "skill": "codex-image-generation + social-media-skills/social-comp-design",
+      "provider": "codex", "verified": true, "visual_checked": true, "verified_at": "<UTC ISO>"}},
     {{"id": "b", "generation": {generation}, "image": "media/<file-b>.png",
-      "alt": "...", "sha256": "...", "size": 0, "skill": "...",
-      "verified": true, "visual_checked": true, "verified_at": "<UTC ISO>"}}
+      "alt": "...", "sha256": "...", "size": 0, "skill": "codex-image-generation + social-media-skills/social-comp-design",
+      "provider": "codex", "verified": true, "visual_checked": true, "verified_at": "<UTC ISO>"}}
   ]}}
 Before writing the record, actually inspect both rendered images (open/view them) and confirm the
 files are real PNG/JPEG/WebP, readable at phone size, no clipped text and no broken imagery. Only
 then set verified and visual_checked true. If you cannot produce valid files, write
 {{"post_id": "{post_id}", "generation": {generation}, "status": "failed", "error": "<short reason>", "options": []}}
-instead. Never copy an old graphic or claim a file you did not render. Reply with the graphics path."""
+instead. Never copy an old graphic or claim a file you did not render. If Codex failed and the
+fallback made the option, set "provider": "cloudflare-flux-1-schnell (fallback)" and say so in
+"skill"; if both engines fail, report failure rather than silently producing a placeholder. Reply with the graphics path."""
 
 CHANGES_BRIEF = """Konan requested copy changes to post {post_id} from the Command Center dashboard.
 Feedback: {note}
@@ -316,7 +327,63 @@ def _slate_blocks(slate: dict | None, drafting: bool = False,
     return blocks
 
 
-def _draft_blocks(drafts: list[dict]) -> list[dict]:
+def _destination_name(target: dict) -> str:
+    channel = str(target.get("channel") or "")
+    surface = str(target.get("surface") or "")
+    if "urn:li:organization" in channel:
+        return "TheoForge LinkedIn company page"
+    if "urn:li:person" in channel:
+        return "Konan's personal LinkedIn"
+    if "facebook" in channel.lower() or surface == "theoforge-facebook":
+        return "TheoForge Facebook page"
+    if surface == "theoforge-linkedin":
+        return "TheoForge LinkedIn company page"
+    return channel or pipeline.SURFACE_LABELS.get(surface, surface or "destination")
+
+
+def _targets_for(draft: dict) -> list[dict]:
+    """Resolve publish destinations; all TheoForge posts go to both pages."""
+    surface = str(draft.get("surface") or "")
+    platform = str(draft.get("platform") or pipeline.SURFACE_PLATFORMS.get(surface, ""))
+    if surface.startswith("theoforge-") or platform.startswith("business"):
+        base = [
+            {"surface": "theoforge-facebook", "platform": "business facebook",
+             "label": "TheoForge Facebook", "status": "pending"},
+            {"surface": "theoforge-linkedin", "platform": "business linkedin",
+             "label": "TheoForge LinkedIn", "status": "pending"},
+        ]
+    else:
+        base = [{"surface": surface, "platform": platform,
+                 "label": pipeline.SURFACE_LABELS.get(surface, surface or "destination"),
+                 "status": "pending"}]
+    previous = {str(t.get("surface")): t for t in draft.get("publish_results") or []
+                if isinstance(t, dict) and t.get("surface")}
+    for target in base:
+        if target["surface"] in previous:
+            target.update(previous[target["surface"]])
+    return base
+
+
+def _recent_posted(drafts: list[dict], days: int = 7) -> list[dict]:
+    """Posted history for the last N days (posted_at, falling back to created_at)."""
+    now = c.now_utc()
+    cutoff = now - timedelta(days=days)
+    out = []
+    for draft in drafts:
+        if draft.get("status") != "posted":
+            continue
+        stamp = c.parse_iso(draft.get("posted_at") or draft.get("created_at"))
+        if stamp is None:
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if cutoff <= stamp <= now + timedelta(days=1):
+            out.append(draft)
+    out.sort(key=lambda d: d.get("posted_at") or d.get("created_at") or "", reverse=True)
+    return out
+
+
+def _draft_blocks(drafts: list[dict], history: bool = False) -> list[dict]:
     if not drafts:
         return []
     cards, graphic_cards = [], []
@@ -329,15 +396,26 @@ def _draft_blocks(drafts: list[dict]) -> list[dict]:
         options = pipeline.valid_options(draft)
         selected = pipeline.selected_option(draft)
         ready = bool(str(draft.get("body") or "").strip() and selected)
-        image_file = pipeline.media_path((selected or {}).get("image") or "")
+        # Posted history may predate the Iris graphics record; keep its image
+        # visible for reference while still refusing to reuse it for publishing.
+        image_ref = (draft.get("image") or "") if status == "posted" else (selected or {}).get("image") or ""
+        image_file = pipeline.media_path(image_ref)
         body_parts = [draft.get("body") or ("Copy is still being written by Kairos." if status not in ("posted",) else "")]
         if draft.get("first_comment"):
             body_parts.append(f"\n— first comment —\n{draft['first_comment']}")
-        if draft.get("notes"):
+        if status != "posted" and draft.get("notes"):
             body_parts.append(f"\nNOTE · {draft['notes']}")
-        if draft.get("feedback"):
+        if status != "posted" and draft.get("feedback"):
             body_parts.append("\nFEEDBACK · " + " | ".join(
                 (f.get("text", "") if isinstance(f, dict) else str(f)) for f in draft["feedback"]))
+        if status != "posted":
+            for target in draft.get("publish_results") or []:
+                if not isinstance(target, dict):
+                    continue
+                label = target.get("label") or _destination_name(target)
+                state = target.get("status", "pending")
+                detail = target.get("error") or target.get("url") or ""
+                body_parts.append(f"\nPUBLISH · {label}: {state}" + (f" — {detail}" if detail else ""))
         actions, badges = [], []
         if status == "posted":
             if draft.get("live_url"):
@@ -345,6 +423,8 @@ def _draft_blocks(drafts: list[dict]) -> list[dict]:
             badges.append({"text": "posted", "tone": "good"})
         elif status in ("publishing",):
             badges.append({"text": "publishing", "tone": "info"})
+        elif status == "phone_queued":
+            badges.append({"text": "posting via phone", "tone": "info"})
         elif status in ("approved", "queued"):
             if ready:
                 actions.append({"label": "Publish via Composio now", "kind": "action", "action": "publish_now",
@@ -355,11 +435,16 @@ def _draft_blocks(drafts: list[dict]) -> list[dict]:
             badges.append({"text": status.replace("_", " "), "tone": "good"})
         else:
             if ready:
-                badges.append({"text": "ready to approve", "tone": "warn"})
-                actions.append({"label": "Approve & publish now", "kind": "action", "action": "approve",
+                partial = status == "partially_posted"
+                badges.append({"text": "partially posted" if partial else "ready to approve",
+                               "tone": "warn" if partial else "info"})
+                actions.append({"label": "Retry failed destinations" if partial else "Approve & publish now",
+                                "kind": "action", "action": "approve",
                                 "payload": {"post_id": post_id, "token": pipeline.draft_token(draft)},
                                 "tone": "primary", "confirm": True,
-                                "confirmText": "Publish this post with the selected Iris graphic now?"})
+                                "confirmText": ("Retry only the destinations that have not posted yet?"
+                                                if partial else
+                                                "Publish this post to the selected destinations with the verified Iris graphic now?")})
             else:
                 if record.get("status") == "failed":
                     badges.append({"text": "graphic failed — regenerate", "tone": "bad"})
@@ -378,15 +463,27 @@ def _draft_blocks(drafts: list[dict]) -> list[dict]:
             badges.insert(0, {"text": status.replace("_", " ") if status != "drafting" else "drafting", "tone": "info"})
         elif ready:
             badges.insert(0, {"text": "Iris verified graphic", "tone": "good"})
-        cards.append({
+        if status == "posted":
+            results = [r for r in draft.get("publish_results") or [] if isinstance(r, dict)]
+            if results:
+                destination = " + ".join(_destination_name(r) for r in results if r.get("status") == "posted")
+            else:
+                destination = _destination_name({"channel": draft.get("channel"), "surface": surface})
+            meta = (f"{destination} · posted {c.ago(draft.get('posted_at') or draft.get('created_at'))}")
+        else:
+            destination = " + ".join(t.get("label") or _destination_name(t) for t in _targets_for(draft))
+            meta = (f"{destination} · scheduled {draft.get('scheduled_for') or '—'} · graphic gen {generation}")
+        card = {
             "title": draft.get("title") or post_id,
             "body": "\n".join(p for p in body_parts if p), "pre": True,
-            "meta": f"{pipeline.SURFACE_LABELS.get(surface, surface)} · scheduled {draft.get('scheduled_for') or '—'} · graphic gen {generation}",
-            "badges": badges, "tone": "warn", "actions": actions,
+            "meta": meta, "badges": badges, "tone": "warn", "actions": actions,
             "image_url": f"api/media/{image_file.name}" if image_file else "",
-            "image_alt": (selected or {}).get("alt") or "",
-        })
-        if status not in ("posted", "publishing", "approved", "queued"):
+            "image_alt": (selected or {}).get("alt") or draft.get("image_alt") or "",
+        }
+        if status == "posted":
+            card.update({"collapsible": True, "summary": "Show full post"})
+        cards.append(card)
+        if status not in ("posted", "publishing", "approved", "queued", "phone_queued"):
             for option in options:
                 is_selected = bool(selected and selected.get("id") == option.get("id"))
                 opt_actions = []
@@ -403,8 +500,16 @@ def _draft_blocks(drafts: list[dict]) -> list[dict]:
                     "image_url": f"api/media/{Path(option['image']).name}", "image_alt": option.get("alt") or "",
                     "actions": opt_actions,
                 })
-    title = "Awaiting your approval" if any(pipeline.ready_to_publish(d) for d in drafts) else "Drafts"
-    blocks = [{"type": "cards", "title": title, "items": cards}]
+    if history:
+        title = "Previous posts — last 7 days"
+    elif any(d.get("status") == "partially_posted" for d in drafts):
+        title = "Needs attention"
+    else:
+        title = "Awaiting your approval" if any(pipeline.ready_to_publish(d) for d in drafts) else "Drafts"
+    block = {"type": "cards", "title": title, "items": cards}
+    if history:
+        block["help"] = "Last 7 days only. Tap a post to read the full copy."
+    blocks = [block]
     if graphic_cards:
         blocks.append({"type": "cards", "title": "Iris graphic options — pick one before approval", "items": graphic_cards})
     return blocks
@@ -436,24 +541,25 @@ def _gates(events: list[dict]) -> list[dict]:
 def gather(ctx: dict) -> dict:
     pipeline.stale_seed()
     slate = pipeline.current_slate()
-    drafts = pipeline.drafts(10)
+    all_drafts = pipeline.drafts(200)
+    for item in list(all_drafts):
+        if any(t.get("status") == "queued" for t in item.get("publish_results") or [] if isinstance(t, dict)):
+            _sync_phone_targets(item)
+    all_drafts = pipeline.drafts(200)
+    posted_history = _recent_posted(all_drafts)
+    drafts = [d for d in all_drafts if d.get("status") != "posted"]
     # Approval requires copy plus an operator-selected, hash-verified Iris image.
     # Legacy drafts stay visible, but need a fresh graphic and explicit image pick.
     awaiting = [d for d in drafts if pipeline.ready_to_publish(d)
-                and d.get("status") not in ("posted", "publishing", "approved", "queued")]
-    pending_cards = [d for d in drafts if d.get("status") not in ("posted", "publishing", "approved", "queued")
+                and d.get("status") not in ("posted", "publishing", "approved", "queued", "phone_queued")]
+    pending_cards = [d for d in drafts if d.get("status") not in ("posted", "publishing", "approved", "queued", "phone_queued")
                      and d not in awaiting]
     latest = (pipeline.slates(1) or [None])[0]
     picked = latest if (latest and latest.get("status") == "picked") else None
-    draft_for_picked = next((d for d in drafts
+    draft_for_picked = next((d for d in all_drafts
                              if picked and d.get("slate_id") == picked.get("slate_id")), None)
     drafting = bool(picked and not draft_for_picked)
-    ops_room = c.room_by_name("social-ops")
-    events = c.room_events(ops_room["room_id"], 60) if ops_room else []
-    gates = _gates(events)
     queue = _queue_jobs()
-    log = _post_log()
-    cap = _promo_cap(log["posts"])
 
     needs = []
     if drafting and picked:
@@ -473,9 +579,10 @@ def gather(ctx: dict) -> dict:
             "tone": "warn", "panel": "social",
         })
     for draft in awaiting:
+        partial = draft.get("status") == "partially_posted"
         needs.append({
             "id": f"approve-{draft['post_id']}-{draft.get('image_generation') or 1}-{draft.get('selected_option') or ''}",
-            "title": f"Approve post — {draft.get('title') or draft['post_id']}",
+            "title": f"{'Retry failed destination' if partial else 'Approve post'} — {draft.get('title') or draft['post_id']}",
             "detail": "ready with Iris graphic · " + pipeline.SURFACE_LABELS.get(draft.get('surface', ''), draft.get('surface', '')),
             "tone": "warn", "panel": "social",
         })
@@ -503,76 +610,21 @@ def gather(ctx: dict) -> dict:
         {"label": "Queued", "value": len(queue["pending"]) + len(queue["running"]),
          "sub": "phone-queue",
          "tone": "info" if (queue["pending"] or queue["running"]) else "muted"},
-        {"label": "Published", "value": len([p for p in log["posts"] if p["status"] == "published"]),
-         "sub": f"promo cap {cap['hard']} hard / {cap['none']} none", "tone": "good"},
+        {"label": "Published", "value": len(posted_history),
+         "sub": "last 7 days", "tone": "good"},
     ]})
 
     if drafting and picked:
         blocks += _drafting_blocks(picked, c.ago(picked.get("picked_at")))
     blocks += _slate_blocks(slate, drafting=drafting, has_drafts=bool(drafts))
     blocks += _draft_blocks(drafts)
+    blocks += _draft_blocks(posted_history, history=True)
 
-    if gates:
-        cards = []
-        for gate in gates:
-            cards.append({
-                "title": gate["title"], "body": gate["body"], "pre": True,
-                "meta": c.ago(gate["at"]) + (f" · {gate.get('who')}" if gate.get("who") else ""),
-                "badges": [{"text": "room", "tone": "info"}],
-                "actions": [{"label": "Reply", "kind": "prompt", "placeholder": "Tell the room…",
-                             "action": "say"}],
-            })
-        blocks.append({"type": "cards", "title": "social-ops room · open threads", "items": cards})
-
-    blocks.append({"type": "actions", "title": "Room quick replies", "items": [
-        {"label": "✅ Go", "kind": "action", "action": "say", "payload": {"text": "✅ Go"}},
-        {"label": "Redo", "kind": "action", "action": "say", "payload": {"text": "❌ Redo"}},
-        {"label": "restore", "kind": "action", "action": "say", "payload": {"text": "restore"}},
-        {"label": "Ask Kairos for a slate now", "kind": "action", "action": "ask_slate",
-         "confirm": True},
-    ], "help": "Dispatched to Kairos over A2A with your name attached."})
-
-    pending = queue["pending"] + queue["running"]
-    if pending:
-        blocks.append({"type": "list", "title": "In the publish queue", "items": [{
-            "title": f"{job['platform'] or job['kind']} · {job['job_id']}",
-            "sub": job["body"] or "(no body captured)",
-            "meta": f"scheduled {job['scheduled_for'] or '—'}",
-            "tone": "warn" if job["state"] == "running" else "info",
-            "badge": job["state"],
-        } for job in pending]})
-
-    if log["posts"]:
-        blocks.append({"type": "table", "title": "Post log",
-                       "columns": ["Post", "Surface", "Status", "Tier", "Published", "Engagements"],
-                       "rows": [[p["post_id"], p["surface"], p["status"], p.get("promo_tier", ""),
-                                 p.get("publish_ts") or "—",
-                                 str(p.get("engagements") if p.get("engagements") is not None else "—")]
-                                for p in log["posts"][:10]]})
-    else:
-        blocks.append({"type": "note", "tone": "muted",
-                       "text": "Post log (social_log.db) is empty — no post recorded as picked/queued/published yet."})
-
-    feed = [{"who": ev["who"], "when": c.ago(ev["at"]), "text": ev["text"][:900],
-             "tone": "user" if ev["is_user"] else "member"} for ev in events[-10:]]
-    if feed:
-        blocks.append({"type": "feed", "title": "social-ops · latest", "items": feed})
-
-    health = publishers.health()
-    channel_lines = []
-    for toolkit, label in (("facebook", "Facebook (TheoForge Solutions page)"),
-                           ("linkedin", "LinkedIn (Konan)")):
-        st = health.get(toolkit, {})
-        state = st.get("state", "unknown")
-        channel_lines.append(f"{label}: {state}"
-                             + (f" · {st.get('active', 0)} active" if state == "connected" else ""))
-    blocks.append({"type": "note",
-                   "tone": "good" if all(health.get(t, {}).get("state") == "connected"
-                                         for t in ("facebook", "linkedin")) else "warn",
-                   "text": "Publish channels — " + " · ".join(channel_lines)
-                           + (f" · {health['error']}" if health.get("error") else "")
-                           + ". Approve publishes immediately through Composio; the phone lane is the fallback."})
-
+    # Social is intentionally the morning slate, live drafts, Iris graphics and
+    # a compact seven-day posting history. Room conversation, quick replies,
+    # queue details and channel diagnostics live outside this panel.
+    # Room conversation, quick replies, queue details, post log and channel
+    # diagnostics live outside this panel so approvals stay at the top.
     return {"blocks": blocks, "needs": needs}
 
 
@@ -636,19 +688,105 @@ def _pick(payload: dict) -> dict:
             "post_id": post_id}
 
 
-def _mark_posted(draft: dict, result: dict) -> dict:
-    """Record a successful publish on the draft and notify."""
+def _mark_posted(draft: dict, results: list[dict]) -> dict:
+    """Record verified publish receipts for every destination, then notify."""
+    posted = [r for r in results if r.get("status") == "posted"]
+    primary = posted[0]
+    receipt = {"provider": "composio", "destinations": [{
+        "surface": r.get("surface"), "platform": r.get("platform"), "post_id": r.get("post_id") or "",
+        "url": r.get("url") or "", "channel": r.get("channel") or "",
+        "posted_at": r.get("posted_at") or pipeline.now_iso(),
+    } for r in posted]}
     pipeline.update_draft(draft["post_id"], status="posted", posted_at=pipeline.now_iso(),
                           approved_at=draft.get("approved_at") or pipeline.now_iso(),
-                          live_url=result.get("url") or "", channel=result.get("channel") or "")
-    _push("Posted", f"{draft.get('title', draft['post_id'])[:70]} — live now",
-          "social-posted")
-    return {"ok": True, "message": f"Posted to {result.get('channel') or 'channel'} — {result.get('url') or 'no url'}",
-            "url": result.get("url"), "channel": result.get("channel")}
+                          live_url=primary.get("url") or "",
+                          channel=" + ".join(_destination_name(r) for r in posted),
+                          platform_post_id=primary.get("post_id") or "", publish_receipt=receipt,
+                          publish_results=results, publish_error="")
+    names = ", ".join(_destination_name(r) for r in posted)
+    _push("Posted", f"{draft.get('title', draft['post_id'])[:70]} — live on {names}", "social-posted")
+    return {"ok": True, "message": f"Posted to {names}.", "urls": [r.get("url") for r in posted],
+            "results": [{"destination": _destination_name(r), "url": r.get("url"),
+                         "post_id": r.get("post_id")} for r in posted]}
+
+
+def _queue_phone_target(post_id: str, draft: dict, target: dict) -> tuple[str, str]:
+    """Queue one destination on the verified Android phone lane."""
+    if str(PHONE_BRIDGE) not in sys.path:
+        sys.path.insert(0, str(PHONE_BRIDGE))
+    from phone_job_queue import enqueue_job
+    image = pipeline.media_path(draft.get("image") or "")
+    if image is None:
+        return "", "selected graphic missing"
+    job_id = f"cc-{post_id}-{target.get('surface')}-phone"
+    existing = _job_for_post(job_id)
+    if existing and existing.get("state") in ("pending", "running"):
+        return job_id, ""
+    job = enqueue_job(
+        kind="social-post",
+        payload={"platform": target.get("platform") or "business linkedin",
+                 "text": str(draft.get("body") or ""),
+                 "first_comment": draft.get("first_comment") or "",
+                 "media_paths": [str(image)], "scheduled_for": pipeline.now_iso(),
+                 "approved_by": "command-center-dashboard", "post_id": post_id, "dry_run": False},
+        due_at=pipeline.now_iso(), source="command-center",
+        reason="TheoForge LinkedIn Page via phone lane", queue_item_id=job_id)
+    return job.get("job_id") or job_id, ""
+
+
+def _sync_phone_targets(draft: dict) -> bool:
+    """Refresh queued phone destinations from the drainer's verified job result."""
+    results = [dict(t) for t in draft.get("publish_results") or [] if isinstance(t, dict)]
+    changed = False
+    for target in results:
+        if target.get("status") != "queued" or not target.get("job_id"):
+            continue
+        found = _job_for_post(str(target["job_id"]))
+        if not found:
+            continue
+        state, job = found["state"], found["job"]
+        result = job.get("result") or {}
+        if state == "done" and job.get("ok") and result.get("ok"):
+            target.update(status="posted", url=result.get("url") or result.get("post_url") or "",
+                          post_id=result.get("post_id") or "", channel="phone verified business linkedin",
+                          posted_at=job.get("finished_at") or pipeline.now_iso(),
+                          verified_live=True, error="")
+            changed = True
+        elif state == "failed" or (state == "done" and not job.get("ok")):
+            target.update(status="failed",
+                          error=str(result.get("message") or job.get("error") or result.get("status")
+                                    or "phone job failed")[:300])
+            changed = True
+    if not changed:
+        return False
+    posted = [t for t in results if t.get("status") == "posted"]
+    queued = [t for t in results if t.get("status") == "queued"]
+    failed = [t for t in results if t.get("status") not in ("posted", "queued")]
+    if results and not queued and not failed:
+        _mark_posted(draft, results)
+        return True
+    errors = "; ".join(f"{t.get('label') or _destination_name(t)}: {t.get('error') or 'failed'}" for t in failed)
+    if posted and not queued:
+        pipeline.update_draft(draft["post_id"], status="partially_posted", publish_results=results,
+                              live_url=posted[0].get("url") or "",
+                              channel=" + ".join(_destination_name(t) for t in posted),
+                              publish_error=errors)
+    elif queued:
+        pipeline.update_draft(draft["post_id"], status="phone_queued", publish_results=results,
+                              publish_error=errors)
+    elif failed:
+        pipeline.update_draft(draft["post_id"], status="awaiting_approval", publish_results=results,
+                              publish_error=errors)
+    return True
 
 
 def _publish_via_composio(payload: dict) -> dict:
-    """Publish a draft only after explicit approval of verified image generation."""
+    """Publish a draft only after explicit approval of verified image generation.
+
+    TheoForge posts target both the Facebook page and LinkedIn company page.
+    Each destination is attempted independently and its receipt saved at once;
+    retrying after a partial failure skips destinations already marked posted.
+    """
     post_id = str(payload.get("post_id") or "")
     token = str(payload.get("token") or "")
     if not token:
@@ -659,34 +797,83 @@ def _publish_via_composio(payload: dict) -> dict:
     if problem:
         return {"ok": False, "message": problem}
     body = str(draft.get("body") or "").strip()
-    platform = draft.get("platform") or pipeline.SURFACE_PLATFORMS.get(draft.get("surface", ""), "")
+    targets = _targets_for(draft)
     image = pipeline.media_path(draft.get("image") or "")
-    if not body or not platform or image is None:
-        pipeline.update_draft(post_id, status=prior if prior in ("approved", "queued") else "awaiting_approval")
-        return {"ok": False, "message": "Copy, surface or selected Iris asset is missing — nothing published."}
+    if not body or image is None or not all(t.get("platform") for t in targets):
+        restore = prior if prior in ("approved", "queued", "partially_posted") else "awaiting_approval"
+        pipeline.update_draft(post_id, status=restore)
+        return {"ok": False, "message": "Copy, destination or selected Iris asset is missing — nothing published."}
     if str(PHONE_BRIDGE) not in sys.path:
         sys.path.insert(0, str(PHONE_BRIDGE))
     try:
         from phone_post_guard import validate_post_payload
-        guard = validate_post_payload(body, platform)
+        guard = validate_post_payload(body, targets[0].get("platform"))
     except ImportError:
         guard = {"ok": True}
     except Exception:
         guard = {"ok": False, "message": "publish guard failed"}
     if not guard.get("ok"):
-        pipeline.update_draft(post_id, status=prior if prior in ("approved", "queued") else "awaiting_approval")
+        restore = prior if prior in ("approved", "queued", "partially_posted") else "awaiting_approval"
+        pipeline.update_draft(post_id, status=restore)
         reasons = "; ".join(guard.get("reasons") or [guard.get("message", "rejected")])
         return {"ok": False, "message": f"Publish guard refused: {reasons}"}
-    try:
-        result = publishers.publish(platform, body, image)
-    except Exception as exc:
-        pipeline.update_draft(post_id, status=prior if prior in ("approved", "queued") else "awaiting_approval")
-        return {"ok": False, "message": f"Publish uncertain ({type(exc).__name__}). Check the channel before retrying."}
-    if not result.get("ok"):
-        pipeline.update_draft(post_id, status=prior if prior in ("approved", "queued") else "awaiting_approval")
-        return {"ok": False,
-                "message": f"Composio publish failed ({platform}): {result.get('error', 'unknown error')}"}
-    return _mark_posted(draft, result)
+
+    for target in targets:
+        if target.get("status") == "posted":
+            continue
+        platform = target.get("platform") or ""
+        # Composio's managed LinkedIn OAuth lacks organization scopes, so the
+        # TheoForge company page is published through the phone's verified
+        # LinkedIn Page composer. Facebook and personal posts stay API-first.
+        if target.get("surface") == "theoforge-linkedin":
+            try:
+                job_id, queue_problem = _queue_phone_target(post_id, draft, target)
+            except Exception as exc:
+                job_id, queue_problem = "", f"phone queue unavailable ({type(exc).__name__})"
+            if job_id:
+                target.update(status="queued", job_id=job_id, error="", channel="business linkedin")
+                pipeline.update_draft(post_id, publish_results=targets)
+                continue
+            result = {"ok": False, "error": queue_problem or "phone queue did not accept the job"}
+        else:
+            try:
+                result = publishers.publish(platform, body, image)
+            except Exception as exc:
+                result = {"ok": False, "error": f"publish uncertain ({type(exc).__name__})"}
+        if result.get("ok") and result.get("post_id") and result.get("url"):
+            target.update(status="posted", post_id=result.get("post_id"), url=result.get("url"),
+                          channel=result.get("channel") or "", posted_at=pipeline.now_iso(), error="")
+        else:
+            target.update(status="failed",
+                          error=result.get("error") or "provider returned no verifiable post ID/URL",
+                          uncertain=bool(result.get("uncertain")), attempted_at=pipeline.now_iso())
+        pipeline.update_draft(post_id, publish_results=targets)
+
+    posted = [t for t in targets if t.get("status") == "posted"]
+    queued = [t for t in targets if t.get("status") == "queued"]
+    failed = [t for t in targets if t.get("status") not in ("posted", "queued")]
+    if not queued and not failed and posted:
+        return _mark_posted(draft, targets)
+    errors = "; ".join(f"{t.get('label') or _destination_name(t)}: {t.get('error') or 'failed'}" for t in failed)
+    if queued and not failed:
+        pipeline.update_draft(post_id, status="phone_queued", publish_results=targets,
+                              live_url=posted[0].get("url") if posted else "",
+                              channel=" + ".join(_destination_name(t) for t in posted),
+                              publish_error="")
+        names = ", ".join(_destination_name(t) for t in posted)
+        return {"ok": True,
+                "message": (f"Posted to {names}. " if names else "")
+                           + "TheoForge LinkedIn Page is queued on the phone lane and will publish shortly."}
+    if posted or queued:
+        pipeline.update_draft(post_id, status="partially_posted", publish_results=targets,
+                              live_url=posted[0].get("url") if posted else "",
+                              channel=" + ".join(_destination_name(t) for t in posted),
+                              publish_error=errors)
+        names = ", ".join(_destination_name(t) for t in posted + queued)
+        return {"ok": False, "message": f"Partially posted to {names}. Remaining: {errors}"}
+    restore = prior if prior in ("approved", "queued", "partially_posted") else "awaiting_approval"
+    pipeline.update_draft(post_id, status=restore, publish_results=targets, publish_error=errors)
+    return {"ok": False, "message": f"Nothing was posted. {errors}"}
 
 
 def _publish_phone(payload: dict) -> dict:
@@ -742,7 +929,7 @@ def _resolve_draft(payload: dict) -> dict | None:
     if post_id:
         return pipeline.find_draft(post_id)
     awaiting = [d for d in pipeline.drafts(10)
-                if d.get("status") not in ("posted", "publishing", "approved", "queued")]
+                if d.get("status") not in ("posted", "publishing", "approved", "queued", "phone_queued")]
     return awaiting[0] if len(awaiting) == 1 else None
 
 
