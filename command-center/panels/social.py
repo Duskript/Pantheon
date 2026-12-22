@@ -697,7 +697,7 @@ def _pick(payload: dict) -> dict:
 def _mark_posted(draft: dict, results: list[dict]) -> dict:
     """Record verified publish receipts for every destination, then notify."""
     posted = [r for r in results if r.get("status") == "posted"]
-    primary = posted[0]
+    primary = next((r for r in posted if r.get("url")), posted[0])
     receipt = {"provider": "composio", "destinations": [{
         "surface": r.get("surface"), "platform": r.get("platform"), "post_id": r.get("post_id") or "",
         "url": r.get("url") or "", "channel": r.get("channel") or "",
