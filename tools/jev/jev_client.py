@@ -21,8 +21,33 @@ USER_AGENT = "pantheon-jev/1.0"
 DEFAULT_MODEL = os.environ.get("JEV_MODEL", "jev-1.14")
 
 
+def _pool_key() -> str:
+    """Highest-priority healthy opencode-go key from the Hermes credential pool.
+
+    The Go key in ``~/.hermes/.env`` goes stale whenever the subscription is
+    renewed/rotated — a stale key answers 403 "subscription has ended" and
+    silently zeroes the Jev shadow. The pool is the rotating source of truth,
+    so prefer it and treat the env var as a fallback only.
+    """
+    try:
+        auth_path = os.path.expanduser("~/.hermes/auth.json")
+        with open(auth_path) as fh:
+            pool = json.load(fh).get("credential_pool", {})
+        entries = [e for e in (pool.get("opencode-go") or []) if isinstance(e, dict)]
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return ""
+    entries.sort(key=lambda e: int(e.get("priority") or 99))
+    for e in entries:
+        if e.get("last_error_code") in (401, 403):
+            continue
+        tok = e.get("access_token") or e.get("api_key") or ""
+        if tok:
+            return tok
+    return ""
+
+
 def _key() -> str:
-    key = os.environ.get("OPENCODE_GO_API_KEY") or os.environ.get("OPENCODE_API_KEY")
+    key = _pool_key() or os.environ.get("OPENCODE_GO_API_KEY") or os.environ.get("OPENCODE_API_KEY")
     if not key:
         raise RuntimeError("OPENCODE_GO_API_KEY not set")
     return key

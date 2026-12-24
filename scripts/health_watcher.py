@@ -178,22 +178,43 @@ def check_process(name: str) -> dict:
     return {"status": "dead", "detail": f"inactive: user={out!r}, system={out!r}"}
 
 
+# Explicit User-Agent: python-urllib's default is bot-blocked by several
+# provider edges (opencode.ai WAF answers its default UA with 403 even when
+# the endpoint is fine). Never leave this unset.
+PROBE_USER_AGENT = os.environ.get(
+    "HEALTH_WATCHER_USER_AGENT", "pantheon-health-watcher/1.0"
+)
+
+
 def check_http(url: str, timeout: int = 5) -> dict:
-    """HEAD-then-GET probe of an HTTP endpoint."""
-    # Cheap HEAD first; fall back to GET if the server doesn't support HEAD.
+    """HEAD-then-GET probe of an HTTP endpoint.
+
+    Status semantics: 2xx = ok · 401/403 = dead (auth rejected — the real
+    "subscription lapsed / key revoked" signal) · 429 or other 4xx = warning
+    · 5xx or transport error = dead. HEAD is only a fast path — 404/405 on
+    HEAD means the route doesn't implement HEAD, so fall through to GET.
+    """
     for method in ("HEAD", "GET"):
         try:
-            req = urllib.request.Request(url, method=method)
+            req = urllib.request.Request(
+                url, method=method, headers={"User-Agent": PROBE_USER_AGENT}
+            )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return {
                     "status": "ok",
                     "detail": f"HTTP {resp.status} ({method}) in {timeout}s",
                 }
         except urllib.error.HTTPError as e:
-            # 4xx is "up but rejected our request" — still healthy.
-            if 400 <= e.code < 500:
-                return {"status": "ok", "detail": f"HTTP {e.code} (reachable)"}
-            return {"status": "dead", "detail": f"HTTP {e.code}"}
+            code = e.code
+            if method == "HEAD" and code in (404, 405):
+                continue  # route has no HEAD handler — retry with GET
+            if code in (401, 403):
+                return {"status": "dead", "detail": f"HTTP {code} (auth rejected)"}
+            if code == 429:
+                return {"status": "warning", "detail": f"HTTP 429 (rate limited)"}
+            if 400 <= code < 500:
+                return {"status": "warning", "detail": f"HTTP {code} (4xx)"}
+            return {"status": "dead", "detail": f"HTTP {code}"}
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             if method == "GET":
                 return {"status": "dead", "detail": f"{type(e).__name__}: {e}"}

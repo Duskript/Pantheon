@@ -146,12 +146,29 @@ def main() -> int:
     if skipped:
         print(f"skipping {skipped} already-triaged signature(s)")
 
+    # ## "Triaged" means a verdict was actually returned
+    # `seen` is the dedupe set (`~/.hermes/state/jev-triage-seen.json`). It must
+    # only record candidates that produced a real verdict.
+    #
+    # ### Why this matters
+    # A `verdict` of `None` from `jev_shadow.shadow_triage` means the Jev call
+    # FAILED (e.g. provider HTTP 403 "subscription has ended"), not that the
+    # failure was classified. Recording the signature anyway buries that
+    # candidate behind the dedupe forever: the shadow then reports
+    # "no judgments in last 48h" and can never recover, even after the provider
+    # key is fixed — a silent dead-success. So collect signatures in
+    # `triaged` and persist only those.
+    #
+    # ### Rule
+    # `seen.add(signature(text))` runs only when `verdict` is truthy.
     buckets: dict[str, int] = {}
     escalated = 0
+    triaged: list[str] = []
     for ref, text in fresh:
         verdict = jev_shadow.shadow_triage(text, kind=ref.split(":")[0], ref=ref)
         if not verdict:
             continue
+        triaged.append(signature(text))
         bucket = str(verdict.get("bucket"))
         buckets[bucket] = buckets.get(bucket, 0) + 1
         if (verdict.get("needs_human_p") or 0) >= 0.5:
@@ -159,8 +176,12 @@ def main() -> int:
         print(f"  {ref:<16} {bucket:<11} transient={verdict.get('transient_p')} "
               f"human={verdict.get('needs_human_p')} sev={verdict.get('severity')}")
 
-    for ref, text in fresh:
-        seen.add(signature(text))
+    # ## Persist only verdicts that landed
+    # `triaged` holds the signatures of candidates that came back with a
+    # verdict (`scripts/jev-triage-shadow.py` → `shadow_triage`); a failed
+    # Jev call leaves its candidate unseen so the next 6h cycle retries it.
+    for sig in triaged:
+        seen.add(sig)
     save_seen(seen)
 
     print(f"\nbuckets: {buckets}")
