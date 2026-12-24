@@ -22,15 +22,22 @@ the additional context the Hermes delivery summary needs:
   - Git status for pantheon + athenaeum
 
 The Hermes cron agent (06:00) uses the sections here as context, then
-produces a punchy, fast-talking Telegram delivery summary. Thoth does
-the heavy synthesis; this script is the delivery-side fuel.
+produces a punchy, fast-talking delivery summary. Thoth does the heavy
+synthesis; this script is the delivery-side fuel.
+
+The assembled payload is also mirrored to the briefing-gate source snapshot
+(~/.hermes/briefing-gate/source/<job_id>.txt) so the outbound validator can
+ground money amounts in the composed brief against the data it was written
+from. That mirror is best effort: it never blocks or fails the collector.
 
 Environment variables (all optional):
-  PANTHEON_DIR       — root of Pantheon checkout       (default: $HOME/pantheon)
-  ATHENAEUM_DIR      — root of Athenaeum               (default: $HOME/athenaeum)
-  HERMES_HOME        — Hermes config root               (default: $HOME/.hermes)
-  PROJECT_IDEAS_FILE — path to project-ideas.md         (default: PANTHEON_DIR/project-ideas.md)
-  TZ / system zone   — local time comes from OS timezone (expected: America/Boise)
+  PANTHEON_DIR             — root of Pantheon checkout     (default: $HOME/pantheon)
+  ATHENAEUM_DIR            — root of Athenaeum             (default: $HOME/athenaeum)
+  HERMES_HOME              — Hermes config root             (default: $HOME/.hermes)
+  PROJECT_IDEAS_FILE       — path to project-ideas.md       (default: PANTHEON_DIR/project-ideas.md)
+  HERMES_BRIEFING_GATE_DIR — briefing-gate state root       (default: $HOME/.hermes/briefing-gate)
+  HERMES_BRIEFING_GATE_JOB_ID — job id used in the snapshot filename (default: 0cc80904c7ae)
+  TZ / system zone         — local time comes from OS timezone (expected: America/Boise)
 
 See examples/morning-briefing/ for setup docs.
 """
@@ -41,9 +48,18 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# Shared Gmail quota gate (gmail_gate.py, same directory): routes every
+# Composio Gmail call through the fleet-wide throttle/cooldown so a Google 429
+# quota window becomes a logged skip instead of piling on more calls.
+# Since 2026-12-24 morning-briefing passes ``wait_for_cooldown`` so a short
+# cooldown is slept out instead of turning Gmail/Tasks/Calendar into blind spots.
+import gmail_gate
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
 
@@ -513,6 +529,81 @@ def collect_git_status() -> str:
     return "\n\n".join(results) or "[No git repos found]"
 
 
+# ── Loose threads / day plan (Konan's phone replies) ────────────────
+
+
+def _loose_threads_path() -> Path:
+    return Path("~/.hermes/state/loose-threads.json").expanduser()
+
+
+def collect_day_plan() -> str:
+    """What Konan said he is doing today (from phone replies to the briefing)."""
+    try:
+        data = json.loads(_loose_threads_path().read_text(encoding="utf-8"))
+    except Exception:
+        return "(no plan recorded — Konan has not replied to a briefing yet)"
+    plans = data.get("plans") or {}
+    today = date.today().isoformat()
+    yday = (date.today() - timedelta(days=1)).isoformat()
+    out: list[str] = []
+    if plans.get(today):
+        out += ["## Today's plan (from Konan's phone reply)", str(plans[today]).strip(), ""]
+    if plans.get(yday) and yday != today:
+        out += ["## Yesterday's plan", str(plans[yday]).strip(), ""]
+    return "\n".join(out).strip() or "(no plan recorded yet)"
+
+
+def collect_loose_threads() -> str:
+    """Open threads Konan asked to be reminded about: overdue first, then stalest.
+
+    The first few items are marked `last_surfaced` = today so the ledger knows
+    they were shown in this briefing.
+    """
+    try:
+        path = _loose_threads_path()
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "(no loose threads recorded yet)"
+    threads = data.get("threads") or []
+    today = date.today().isoformat()
+    overdue, due_today, rest = [], [], []
+    for t in threads:
+        if t.get("status") != "open":
+            continue
+        due = t.get("due") or ""
+        if due and due < today:
+            overdue.append(t)
+        elif due and due == today:
+            due_today.append(t)
+        else:
+            rest.append(t)
+    rest.sort(key=lambda t: t.get("last_surfaced") or t.get("created") or "")
+    rows = overdue + due_today + rest
+    if not rows:
+        return "(no open loose threads)"
+    shown = rows[:8]
+    out = ["## Open loose threads (overdue first, then stalest)"]
+    for t in shown:
+        created = t.get("created") or ""
+        try:
+            age = (date.today() - date.fromisoformat(created)).days
+        except Exception:
+            age = 0
+        last = t.get("last_surfaced") or "never"
+        due = t.get("due") or ""
+        star = "* " if due and due <= today else ""
+        due_txt = f", due {due}" if due else ""
+        out.append(f"- [{t.get('id')}] {star}{t.get('text')} (open {age}d, last surfaced {last}{due_txt})")
+        t["last_surfaced"] = today
+    try:
+        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+    return "\n".join(out)
+
+
 # ── Main ─────────────────────────────────────────────────────────────
 
 # Collector registry — order = output order. Hermes prompt lists these
@@ -577,8 +668,28 @@ def _env(key: str, default: str = "") -> str:
     return default
 
 
+# How long the brief will wait out a shared Gmail quota cooldown (the gate
+# default is to skip so watchers don't page). The brief fires at 06:05 while
+# gmail_hub's 06:01 poll often trips Google's per-minute quota and sets a
+# 5-minute cooldown; skipping made every Google-backed section read
+# "unavailable" one minute before the cooldown cleared.
+BRIEFING_GATE_WAIT = float(os.environ.get("BRIEFING_GATE_WAIT", "300"))
+_LAST_GATE_SKIP = {"at": 0.0, "msg": ""}
+
+
+def _unavailable_why() -> str:
+    """Cause line for an unavailable section: quota skip vs real failure."""
+    if _LAST_GATE_SKIP["msg"] and (time.time() - _LAST_GATE_SKIP["at"]) < 15:
+        return "Gmail quota cooldown, call skipped"
+    return "check the Composio connection"
+
+
 def _composio(
-    slug: str, payload: dict, account: str | None = None, timeout: int = 150
+    slug: str,
+    payload: dict,
+    account: str | None = None,
+    timeout: int = 150,
+    wait_for_cooldown: float | None = None,
 ) -> dict | None:
     """Call a Composio tool and return its ``data`` dict, or None on failure.
 
@@ -589,23 +700,49 @@ def _composio(
         stdout reports "no mail / no events" for a mailbox that is full.
       * ``--account`` is required when several accounts are connected to the
         same toolkit, or the wrong mailbox/calendar is read.
+
+    A quota cooldown inside ``wait_for_cooldown`` is slept out by the gate; a
+    longer one records the skip in ``_LAST_GATE_SKIP`` so the section can say
+    it was rate-limited rather than blaming a dead Composio connection.
     """
     cmd = [COMPOSIO_BIN, "execute", slug]
     if account:
         cmd += ["--account", account]
     cmd += ["-d", json.dumps(payload)]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    raw = (r.stdout or "").strip()
-    if not raw:
-        return None
-    try:
-        out = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    if not out.get("successful", True):
+    if wait_for_cooldown is None:
+        wait_for_cooldown = BRIEFING_GATE_WAIT
+    def _invoke():
+        try:
+            return gmail_gate.run(cmd, timeout=timeout, wait_for_cooldown=wait_for_cooldown)
+        except gmail_gate.GmailRateLimited as exc:
+            gmail_gate.skip_note("morning-briefing", exc)
+            _LAST_GATE_SKIP["at"] = time.time()
+            _LAST_GATE_SKIP["msg"] = str(exc)[:160]
+            return None
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+
+    out = None
+    for attempt in range(2):
+        r = _invoke()
+        if r is None:
+            return None
+        raw = (r.stdout or "").strip()
+        if not raw:
+            return None
+        try:
+            out = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        if out.get("successful", True):
+            break
+        blob = (raw + "\n" + (r.stderr or "")).lower()
+        if attempt == 0 and "restricted scope" in blob:
+            # Composio's intermittent 403 "restricted scope" (token-refresh
+            # race) clears on a retry; same 15s debounce as gmail_hub_poll.py.
+            gmail_gate._log("morning-briefing: restricted-scope 403, retrying once in 15s")
+            time.sleep(15)
+            continue
         return None
     if out.get("storedInFile"):
         try:
@@ -704,6 +841,42 @@ def _money(amount: dict | None) -> str:
 
 CLIENTS_QUERY = """
 query {
+  opportunities(first: 100) {
+    edges { node {
+      name
+      stage
+      closeDate
+      amount { amountMicros currencyCode }
+      company {
+        id
+        name
+        domainName { primaryLinkUrl }
+        people(first: 8) { edges { node {
+          name { firstName lastName }
+          emails { primaryEmail }
+          jobTitle
+          relationshipType
+          source
+          metOn
+        } } }
+        taskTargets(first: 20) { edges { node { task {
+          title
+          dueAt
+          status
+        } } } }
+        noteTargets(first: 2) { edges { node { note {
+          title
+          bodyV2 { markdown }
+        } } } }
+      }
+      pointOfContact {
+        name { firstName lastName }
+        emails { primaryEmail }
+        jobTitle
+        source
+      }
+    } }
+  }
   companies(first: 25) {
     edges { node {
       id
@@ -716,12 +889,6 @@ query {
         relationshipType
         source
         metOn
-      } } }
-      opportunities(first: 5) { edges { node {
-        name
-        stage
-        closeDate
-        amount { amountMicros currencyCode }
       } } }
       taskTargets(first: 20) { edges { node { task {
         title
@@ -744,7 +911,40 @@ def collect_clients() -> str:
     if data is None or "__error__" in (data or {}):
         reason = (data or {}).get("__error__", "no response")
         return f"[Twenty CRM unavailable: {reason}]"
-    companies = _gather_edges(data, "companies")
+    # Deals drive the roster: 295+ companies exist, so a company holding an
+    # opportunity can sit past the first page of `companies(first: 25)`. Page
+    # opportunities first, attach their company node (plus the deal's point of
+    # contact when the company card lacks that email), then add the plain
+    # company page as directory entries, deduped by id.
+    companies: list[dict] = []
+    by_id: dict[str, dict] = {}
+    for opp in _gather_edges(data, "opportunities"):
+        co = dict(opp.get("company") or {})
+        cid = co.get("id") or co.get("name") or ""
+        if not cid:
+            continue
+        existing = by_id.get(cid)
+        if existing is None:
+            existing = co
+            existing["opportunities"] = {"edges": []}
+            by_id[cid] = existing
+            companies.append(existing)
+        existing["opportunities"]["edges"].append({"node": opp})
+        poc = opp.get("pointOfContact") or {}
+        poc_email = (poc.get("emails") or {}).get("primaryEmail")
+        people = _gather_edges(existing, "people")
+        known = {(p.get("emails") or {}).get("primaryEmail") for p in people}
+        if poc.get("name") and poc_email and poc_email not in known:
+            people.append(poc)
+            existing["people"] = {"edges": [{"node": p} for p in people]}
+    for co in _gather_edges(data, "companies"):
+        cid = co.get("id") or co.get("name") or ""
+        if cid and cid in by_id:
+            continue
+        co["opportunities"] = {"edges": []}
+        if cid:
+            by_id[cid] = co
+        companies.append(co)
     if not companies:
         return "[Twenty CRM reachable but holds no companies — seed the roster]"
 
@@ -832,7 +1032,7 @@ def collect_my_tasks() -> str:
     """Open items in Google Tasks 'My Tasks' — Konan's own actions only."""
     lists = _composio("GOOGLETASKS_LIST_TASK_LISTS", {})
     if lists is None:
-        return "[Google Tasks unavailable — check the Composio connection]"
+        return "[Google Tasks unavailable — " + _unavailable_why() + "]"
     items = lists.get("items") or lists.get("taskLists") or []
     target = next(
         (
@@ -901,7 +1101,7 @@ def collect_calendar() -> str:
         },
     )
     if data is None:
-        return "[Google Calendar unavailable — check the Composio connection]"
+        return "[Google Calendar unavailable — " + _unavailable_why() + "]"
     events = data.get("items") or []
     if not events:
         return f"[No events from now-6h to now+36h ({LOCAL_TZ})]"
@@ -999,7 +1199,7 @@ def collect_inbox_mail() -> str:
     if total == 0 and not errors:
         return "[Inbox empty for the last 5 days]"
     if total == 0 and errors:
-        return "[Gmail unavailable — check the Composio connection for: " + ", ".join(errors) + "]"
+        return "[Gmail unavailable — " + _unavailable_why() + " for: " + ", ".join(errors) + "]"
 
     client_mail.sort(key=lambda item: item[0], reverse=True)
     other_mail.sort(key=lambda item: item[0], reverse=True)
@@ -1025,6 +1225,8 @@ COLLECTORS: list[tuple[str, str]] = [
     ("CLIENTS", "collect_clients"),
     ("MY_TASKS", "collect_my_tasks"),
     ("CALENDAR", "collect_calendar"),
+    ("DAY_PLAN", "collect_day_plan"),
+    ("LOOSE_THREADS", "collect_loose_threads"),
     ("INBOX_MAIL", "collect_inbox_mail"),
     ("OVERNIGHT_INBOX", "collect_overnight_inbox"),
     ("MEMORY_PIPELINE_HEALTH", "collect_memory_pipeline_health"),
@@ -1037,21 +1239,53 @@ COLLECTORS: list[tuple[str, str]] = [
 ]
 
 
+def _save_gate_source(text: str) -> None:
+    """Mirror the collector output to the briefing-gate source snapshot.
+
+    The briefing-gate validator grounds money amounts in the composed brief
+    against the *latest collector output* for this cron job
+    (~/.hermes/briefing-gate/source/<job_id>.txt). Best effort only: a snapshot
+    failure must never break the briefing itself, so every error is swallowed.
+    """
+    try:
+        override = os.environ.get("HERMES_BRIEFING_GATE_DIR")
+        base = Path(override).expanduser() if override else Path("~/.hermes/briefing-gate").expanduser()
+        source_dir = base / "source"
+        source_dir.mkdir(parents=True, exist_ok=True)
+        job_id = os.environ.get("HERMES_BRIEFING_GATE_JOB_ID", "0cc80904c7ae")
+        target = source_dir / f"{job_id}.txt"
+        tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception:
+        pass
+
+
 def main() -> None:
+    # Buffer every line so the assembled payload can be mirrored to the gate
+    # snapshot as well as stdout (byte-identical to the print() form).
+    lines: list[str] = []
+
+    def _out(value: object = "") -> None:
+        lines.append(str(value))
+
     for header, func_name in COLLECTORS:
         func = globals().get(func_name)
-        print(f"=== {header} ===")
+        _out(f"=== {header} ===")
         if func is None:
-            print(f"[collector '{func_name}' not found]")
-            print()
+            _out(f"[collector '{func_name}' not found]")
+            _out()
             continue
         try:
             result = func()
         except Exception as e:
             result = f"[collector error: {type(e).__name__}: {e}]"
         if result:
-            print(result)
-        print()
+            _out(result)
+        _out()
+    text = "\n".join(lines) + "\n"
+    sys.stdout.write(text)
+    _save_gate_source(text)
 
 
 if __name__ == "__main__":
