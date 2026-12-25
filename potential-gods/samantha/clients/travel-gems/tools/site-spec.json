@@ -1,0 +1,26 @@
+{
+  "site": "travelgemid.com",
+  "source_of_truth": "https://travelgemid.com/",
+  "design_doc": "../DESIGN.md",
+  "nav_labels": ["Reviews", "About", "Free guide", "Guides", "How it works", "Group travel", "Contact"],
+  "nav_cta": "Plan my trip",
+  "compliance": "Travel Gems is an affiliate of Fora Travel.",
+  "contact": {
+    "phone": "(208) 589-7998",
+    "email": "erica.barrus@fora.travel",
+    "email_obfuscation": "email-protection"
+  },
+  "footer_headings": ["Explore", "Get in touch"],
+  "footer_columns": ["About Erica", "All travel guides", "Start planning a trip"],
+  "required_tokens": ["--ivory", "--sand", "--ink", "--muted", "--rose", "--rose-600", "--rose-500", "--line", "--serif", "--sans"],
+  "optional_tokens": ["--faint", "--sand-2", "--shadow", "--shadow-lg"],
+  "required_fonts": ["Fraunces", "Public Sans"],
+  "forbidden_fonts": ["Lato", "Playfair Display", "Source Sans 3", "Montserrat", "Inter", "Open Sans", "Roboto"],
+  "forbidden_stylesheets": ["/assets/css-fonts.css"],
+  "allowed_hex": ["#1A1714", "#1E4A2A", "#241F1A", "#2A231D", "#2C261F", "#2F8F92", "#33465F", "#3B342C", "#3F463A", "#4A5F6B", "#6E655B", "#7A4A52", "#7C4A3B", "#7D4A52", "#8A8F6A", "#8ED6CF", "#8FA9C4", "#9A9288", "#9C9184", "#9E4A5F", "#9FB4BD", "#B25C72", "#BFE0C6", "#C9C2B8", "#CF9367", "#CF9370", "#D98A9E", "#D99A94", "#E7DED3", "#E7EEF0", "#E9DCC7", "#E9F1F7", "#EDE3D8", "#EDF6EF", "#F2EAE1", "#F5E0C4", "#F6E2CD", "#FBE6EC", "#FBE8D6", "#FBF8F4", "#FDF2D6", "#FFFFFF"],
+  "forbidden_hex": ["#0FA3A3", "#14432F", "#1D5C41", "#7C2D3A"],
+  "contact_endpoint": "/api/contact",
+  "logo_marker": "travel-gem-logo",
+  "credit_prefixes": ["Destination photos:", "Group travel photos:"],
+  "placeholder_patterns": ["[[", "{{", "lorem ipsum", "TODO", "XXX"]
+}

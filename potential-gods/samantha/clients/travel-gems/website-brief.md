@@ -1,8 +1,15 @@
 # Travel Gems — Website Build Brief
 
 **Client:** Erica — Travel Gems
-**Status:** DRAFT — brand + scope pending Erica's answers
+**Status:** SUPERSEDED for brand/design by `brand-book.md` + `DESIGN.md` (v1.0, 2026-12-25)
 **Related:** `../README.md`, `questionnaire.md` §5
+
+> **Correction (2026-12-25).** This brief's provisional palette (deep teal `#0FA3A3`, sand and gold)
+> is retired — it came from an internal draft, not from Erica. The live site ships the **ivory / ink /
+> rose** system pulled from the client's colour artwork (`#FBF8F4` canvas, `#1A1714` ink, `#D98A9E` /
+> `#9E4A5F` rose, Fraunces + Public Sans). The logo has been received in colour (the grey `logo6.*`
+> files are the placeholder set) and the domain is live at **travelgemid.com**.
+> Brand: `brand-book.md` · page build spec: `DESIGN.md` · gate: `tools/check_page_cohesion.py`.
 
 ---
 
