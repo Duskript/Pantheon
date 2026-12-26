@@ -27,15 +27,17 @@ SYSTEM_ALIASES = [
 ]
 VARIANT_IDS = [32972, 33884, 30404, 34084, 33178]  # name-variant person rows -> fold into system
 PARTS = [
-    ("Whisper", ["Starlight"]),
-    ("Sephi", []),
+    # Fia's own spellings are primary (Fia via Apollo, 2026-12-26);
+    # Konan's original spellings (Whisper, Sephi) stay as aliases.
+    ("Starlight", ["Whisper", "Starlight / Whisper"]),
+    ("Sephie", ["Sephi"]),
     ("Xana", []),
     ("Reina", []),
     ("Rona", []),
     ("Akana", []),
     ("Andi", []),
     ("Akuma", []),
-    ("Gaia", []),
+    ("Gaia", ["Gia"]),
 ]
 XANDER_ID = 22728
 XANDER_ALIASES = ["Xander", "Alexander", "alexander"]
@@ -81,7 +83,7 @@ NEW_COLUMNS = [
 
 SYSTEM_SUMMARY = (
     "Fia (also Sophia / Sofia Davies) — the system node for one person with DID; "
-    "nine parts: Whisper/Starlight, Sephi, Xana, Reina, Rona, Akana, Andi, Akuma, Gaia. "
+    "nine parts: Starlight / Whisper, Sephie, Xana, Reina, Rona, Akana, Andi, Akuma, Gaia. "
     "Each part is a separate person who answers to Fia/Sophia."
 )
 

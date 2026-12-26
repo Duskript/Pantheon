@@ -182,20 +182,33 @@ def run_one(*, no_phone: bool = False) -> dict[str, Any]:
         # success on the strength of the tap alone. Read the post back off the
         # account; only a positive read-back makes the job ok.
         if result.get("ok") and not dry_run and post_text.strip():
-            try:
-                verification = verify_post_live(
-                    serial=serial,
-                    platform=platform,
-                    text=post_text,
-                    job_dir=Path(job["path"]).with_suffix("") / "verify",
-                )
-            except Exception as exc:
+            if result.get("post_success_dialog") and _platform_key_safe(platform).startswith("business linkedin"):
+                # The LinkedIn Page publisher captured LinkedIn's own
+                # "Post successful." dialog after tapping Post. The Page-posts list
+                # exposes post bodies through Jetpack Compose (no text nodes), so
+                # the text read-back cannot find a live Page post; the dialog plus
+                # its screenshot is the positive confirmation for this surface.
                 verification = {
-                    "ok": False,
-                    "status": "verify_exception",
-                    "exception_type": type(exc).__name__,
-                    "error": str(exc),
+                    "ok": True,
+                    "status": "verified_post_success_dialog",
+                    "message": "LinkedIn confirmed the Page post with its 'Post successful.' dialog.",
+                    "screenshot_path": result.get("post_success_screenshot") or "",
                 }
+            else:
+                try:
+                    verification = verify_post_live(
+                        serial=serial,
+                        platform=platform,
+                        text=post_text,
+                        job_dir=Path(job["path"]).with_suffix("") / "verify",
+                    )
+                except Exception as exc:
+                    verification = {
+                        "ok": False,
+                        "status": "verify_exception",
+                        "exception_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
             result["live_verification"] = verification
             if not verification.get("ok"):
                 result["status"] = f"published_unverified:{verification.get('status')}"
@@ -208,6 +221,11 @@ def run_one(*, no_phone: bool = False) -> dict[str, Any]:
         return finish_job(job, ok=bool(result.get("ok")), result=result)
     finally:
         release_lease(owner)
+
+
+def _platform_key_safe(platform: str) -> str:
+    """Lowercased platform key without importing the publisher's private helper."""
+    return str(platform or "").strip().lower()
 
 
 def main() -> int:
