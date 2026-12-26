@@ -8,6 +8,7 @@
 # parent, so the parent must stay un-ignored for `!athenaeum/scripts/` to work.
 athenaeum/*
 !athenaeum/scripts/
+!athenaeum/AGENTS.md
 master-prompt.md
 
 # Staging area — unprocessed content

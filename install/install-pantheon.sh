@@ -515,7 +515,17 @@ phase_9b_athenaeum_scripts() {
         [[ "$name" == *.sh ]] && chmod +x "$dst/$name"
         installed=$((installed + 1))
     done
-    ok "  Athenaeum scripts: $installed installed, $kept already present (existing copies untouched)"
+    # The compiler spec: Hades compilation errors out on a missing AGENTS.md, so a
+    # fresh Athenaeum needs one. Never overwrite an operator's edited copy.
+    if [[ -f "$PANTHEON_HOME/athenaeum/AGENTS.md" ]]; then
+        if [[ -e "$ATHENAEUM_HOME/AGENTS.md" ]]; then
+            kept=$((kept + 1))
+        else
+            cp "$PANTHEON_HOME/athenaeum/AGENTS.md" "$ATHENAEUM_HOME/AGENTS.md"
+            installed=$((installed + 1))
+        fi
+    fi
+    ok "  Athenaeum scripts + AGENTS.md: $installed installed, $kept already present (existing copies untouched)"
     phase_done 9b
 }
 
