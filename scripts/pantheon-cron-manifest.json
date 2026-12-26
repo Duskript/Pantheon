@@ -1,5 +1,5 @@
 {
-  "comment": "Pantheon Cron Job Manifest — all cron jobs managed by install-pantheon.sh",
+  "comment": "Pantheon Cron Job Manifest \u2014 all cron jobs managed by install-pantheon.sh",
   "created": "2026-05-21",
   "hermes_cron_jobs": [
     {
@@ -23,7 +23,7 @@
       "workdir": "~/athenaeum"
     },
     {
-      "name": "Ichor Forge — Nightly Harness Analysis",
+      "name": "Ichor Forge \u2014 Nightly Harness Analysis",
       "schedule": "30 23 * * *",
       "deliver": "local",
       "skills": [
@@ -68,6 +68,24 @@
         "terminal",
         "file"
       ]
+    },
+    {
+      "name": "Athenaeum tmp cleanup",
+      "schedule": "40 3 * * *",
+      "deliver": "origin",
+      "no_agent": true,
+      "timezone": "America/Boise",
+      "script": "athenaeum-tmp-cleanup.py",
+      "prompt": "Script-only cleanup of scratch litter in ~/athenaeum: deletes tmp/ contents and top-level tmp_* entries older than 7 days, __pycache__ dirs, and reports/**/.run-* scratch older than 14 days. Silent when nothing to remove."
+    },
+    {
+      "name": "Athenaeum link graph refresh",
+      "schedule": "50 3 * * *",
+      "deliver": "origin",
+      "no_agent": true,
+      "timezone": "America/Boise",
+      "script": "athenaeum-link-refresh.py",
+      "prompt": "Script-only nightly refresh: rebuilds the Athenaeum doc link graph (link-index.py), regenerates the INDEX.md auto-blocks (index-rebuild.py), then re-indexes the note corpus into ichor.db (athenaeum_docs + athenaeum_docs_fts) for the ichor_retrieve athenaeum lane. Silent unless a script fails or dangling links jump by 10+."
     }
   ],
   "system_crontab_entries": [
@@ -100,7 +118,7 @@
   "merged_jobs": [
     {
       "name": "Session Prune (cron + old)",
-      "status": "REMOVED — merged into Hades Nightly Consolidation as last step (2026-05-31)"
+      "status": "REMOVED \u2014 merged into Hades Nightly Consolidation as last step (2026-05-31)"
     }
   ]
 }

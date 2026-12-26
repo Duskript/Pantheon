@@ -2,8 +2,12 @@
 # Pantheon .gitignore
 # =============================================================================
 
-# Personal knowledge store — never in git
-athenaeum/
+# Personal knowledge store — never in git.
+# `athenaeum/*` (not `athenaeum/`) so the pipeline SCRIPTS can ship while every
+# codex, report, session and inbox stays local. Negation cannot cross an ignored
+# parent, so the parent must stay un-ignored for `!athenaeum/scripts/` to work.
+athenaeum/*
+!athenaeum/scripts/
 master-prompt.md
 
 # Staging area — unprocessed content

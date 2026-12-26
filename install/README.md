@@ -53,7 +53,7 @@ bash ~/pantheon/install/validate-pantheon.sh
 | `--enterprise` | Skip the interactive Composio/n8n prompts. Assumes `~/.hermes/.env` is pre-populated. Used by the Pantheon-Enterprise install wrapper. |
 | `--skip-composio-prompt` | Skip the Composio prompt only. n8n prompt is always skipped (out of scope). |
 | `--non-interactive` | Fail rather than prompt. For CI/automation. |
-| `--phase N` | Run only phase N (1-16). For debugging partial installs. |
+| `--phase N` | Run only phase N (1-16, plus 8b/8c/9b/9c/9d). For debugging partial installs. |
 
 ## What the script does (16 phases)
 
@@ -67,6 +67,9 @@ bash ~/pantheon/install/validate-pantheon.sh
 7. Create Pantheon `.env` from `.env.example`
 8. Install core god profiles (Hermes default + Hermes named + Hephaestus)
 9. Install Hephaestus's 9 core skills (symlinks)
+9b. Install the Athenaeum pipeline scripts (link graph, INDEX rebuild, distillation, inbox) into `~/athenaeum/scripts` — existing copies are never overwritten
+9c. Link the base Pantheon skill bundles into `~/.hermes/skills` — `marketing-skills`, `social-media-skills`, `kairos-skills`, `social-media`, `hyperframes-skills`
+9d. Install the cron manifest's `script` files from `scripts/` into `~/.hermes/scripts` (script-only watchdogs such as the Athenaeum tmp cleanup and link-graph refresh)
 10. Install + start 3 systemd services (`pantheon-webui`, `pantheon-mcp`, `demeter-watcher`)
 11. Install cron jobs via `setup-pantheon-cron.sh`
 12. Build Olympus-UI bundles (clone + npm ci + npm run build + deploy)

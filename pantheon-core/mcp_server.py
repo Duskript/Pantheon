@@ -845,6 +845,320 @@ def athenaeum_list_codexes(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Athenaeum document link graph (athenaeum_links / athenaeum_backlinks /
+# athenaeum_dangling / athenaeum_orphans)
+#
+# The graph is built by ~/athenaeum/scripts/link-index.py, which parses
+# [[wikilinks]] and relative markdown links out of every markdown note and
+# resolves them against the real tree. Storage lives outside ichor.db so the
+# memory DB stays untouched: ~/.hermes/pantheon/athenaeum-links.db
+# ═══════════════════════════════════════════════════════════════════════════
+
+_ATHENAEUM_LINKS_DB = Path(f"{_REAL_HOME}/.hermes/pantheon/athenaeum-links.db")
+
+
+def _athenaeum_links_conn():
+    """Open the link-graph DB read-only. Returns (conn, error_dict|None)."""
+    import sqlite3 as _sqlite3
+
+    if not _ATHENAEUM_LINKS_DB.exists():
+        return None, {
+            "error": "Link graph not built yet",
+            "fix": "python3 ~/athenaeum/scripts/link-index.py --full",
+        }
+    try:
+        conn = _sqlite3.connect(
+            f"file:{_ATHENAEUM_LINKS_DB}?mode=ro", uri=True, timeout=5
+        )
+        conn.row_factory = _sqlite3.Row
+        return conn, None
+    except Exception as exc:  # pragma: no cover - defensive
+        return None, {"error": f"Cannot open link graph DB: {exc}"}
+
+
+def _norm_athenaeum_path(path: str) -> str:
+    """Normalize a user-supplied path to a path relative to the Athenaeum root."""
+    p = (path or "").strip().replace("\\", "/")
+    if p.startswith(str(_ATHENAEUM_ROOT)):
+        p = os.path.relpath(p, str(_ATHENAEUM_ROOT)).replace(os.sep, "/")
+    p = p.lstrip("/")
+    if p.startswith("./"):
+        p = p[2:]
+    if p and not p.lower().endswith(".md") and not p.endswith("/"):
+        # allow callers to pass a note stem like "Codex-Forge/distilled/concepts/x"
+        p = p + ".md"
+    return p
+
+
+@mcp.tool(
+    description="Outgoing links from one Athenaeum note: every [[wikilink]] and relative markdown link, resolved to a real path or flagged dangling. Answers 'what does this note point at'.",
+)
+def athenaeum_links(
+    path: str,
+    include_dangling: bool = True,
+    limit: int = 50,
+) -> str:
+    """List outgoing links for one Athenaeum markdown note.
+
+    Args:
+        path: Note path relative to the Athenaeum root, with or without .md
+              (e.g. "Codex-Pantheon/distilled/concepts/apollo-god-installation.md").
+        include_dangling: Include links whose target does not exist. Default: True.
+        limit: Max links returned (1-200). Default: 50.
+
+    Returns:
+        JSON: {file, outgoing: [{target, dst, kind, status, candidates, line}],
+               counts: {resolved, dangling, ambiguous, self}}
+    """
+    conn, err = _athenaeum_links_conn()
+    if err:
+        return json.dumps(err, indent=2)
+
+    src = _norm_athenaeum_path(path)
+    lim = max(1, min(int(limit or 50), 200))
+
+    try:
+        known = conn.execute(
+            "SELECT 1 FROM doc_link_files WHERE src = ?", (src,)
+        ).fetchone()
+        if not known:
+            return json.dumps(
+                {
+                    "error": f"Not in the link graph: {src}",
+                    "hint": "Path is relative to the Athenaeum root. "
+                            "Use athenaeum_walk to find it, then retry. "
+                            "New notes need link-index.py to run first.",
+                },
+                indent=2,
+            )
+
+        sql = (
+            "SELECT dst, raw, kind, status, candidates, line_no FROM doc_links "
+            "WHERE src = ?"
+        )
+        if not include_dangling:
+            sql += " AND status IN ('resolved', 'ambiguous')"
+        sql += " ORDER BY line_no LIMIT ?"
+        rows = conn.execute(sql, (src, lim)).fetchall()
+
+        counts = {
+            r["status"]: r["n"]
+            for r in conn.execute(
+                "SELECT status, COUNT(*) AS n FROM doc_links WHERE src = ? GROUP BY status",
+                (src,),
+            )
+        }
+        out = [
+            {
+                "target": r["raw"],
+                "dst": r["dst"],
+                "kind": r["kind"],
+                "status": r["status"],
+                "candidates": r["candidates"],
+                "line": r["line_no"],
+            }
+            for r in rows
+        ]
+        return json.dumps(
+            {"file": src, "counts": counts, "outgoing": out, "returned": len(out)},
+            indent=2,
+        )
+    except Exception as exc:
+        return json.dumps({"error": f"athenaeum_links failed: {exc}"}, indent=2)
+    finally:
+        conn.close()
+
+
+@mcp.tool(
+    description="Backlinks: every Athenaeum note that links TO this note. Deterministic (parsed, no LLM) — the agent-side equivalent of Obsidian's backlink pane. Answers 'what mentions this note'.",
+)
+def athenaeum_backlinks(
+    path: str,
+    limit: int = 50,
+) -> str:
+    """List inbound links into one Athenaeum markdown note.
+
+    Args:
+        path: Note path relative to the Athenaeum root, with or without .md.
+        limit: Max backlinks returned (1-200). Default: 50.
+
+    Returns:
+        JSON: {file, count, backlinks: [{src, raw, kind, line}]}
+    """
+    conn, err = _athenaeum_links_conn()
+    if err:
+        return json.dumps(err, indent=2)
+
+    dst = _norm_athenaeum_path(path)
+    lim = max(1, min(int(limit or 50), 200))
+
+    try:
+        # Accept either a real path or a bare stem: resolve stems via the file table.
+        if not conn.execute(
+            "SELECT 1 FROM doc_link_files WHERE src = ?", (dst,)
+        ).fetchone():
+            stem = dst[:-3] if dst.endswith(".md") else dst
+            hits = conn.execute(
+                "SELECT src FROM doc_link_files WHERE src LIKE ? ORDER BY length(src) LIMIT 2",
+                (f"%/{stem}.md",),
+            ).fetchall()
+            if len(hits) == 1:
+                dst = hits[0]["src"]
+            elif len(hits) > 1:
+                return json.dumps(
+                    {
+                        "error": f"Ambiguous note name: {path}",
+                        "candidates": [h["src"] for h in hits],
+                    },
+                    indent=2,
+                )
+
+        rows = conn.execute(
+            "SELECT src, raw, kind, line_no FROM doc_links "
+            "WHERE dst = ? AND status IN ('resolved', 'ambiguous') "
+            "ORDER BY src LIMIT ?",
+            (dst, lim),
+        ).fetchall()
+        total = conn.execute(
+            "SELECT COUNT(*) AS n FROM doc_links "
+            "WHERE dst = ? AND status IN ('resolved', 'ambiguous')",
+            (dst,),
+        ).fetchone()["n"]
+        out = [
+            {"src": r["src"], "target": r["raw"], "kind": r["kind"], "line": r["line_no"]}
+            for r in rows
+        ]
+        return json.dumps(
+            {"file": dst, "count": total, "returned": len(out), "backlinks": out},
+            indent=2,
+        )
+    except Exception as exc:
+        return json.dumps({"error": f"athenaeum_backlinks failed: {exc}"}, indent=2)
+    finally:
+        conn.close()
+
+
+@mcp.tool(
+    description="Broken links report: every [[wikilink]] or markdown link in the Athenaeum whose target does not exist, grouped by target with counts and sample sources.",
+)
+def athenaeum_dangling(limit: int = 25) -> str:
+    """List dangling (broken) links across the Athenaeum.
+
+    Args:
+        limit: Max distinct dangling targets to return (1-100). Default: 25.
+
+    Returns:
+        JSON: {total_targets, total_edges, dangling: [{target, kind, count, sample_sources}]}
+    """
+    conn, err = _athenaeum_links_conn()
+    if err:
+        return json.dumps(err, indent=2)
+    lim = max(1, min(int(limit or 25), 100))
+
+    try:
+        rows = conn.execute(
+            "SELECT raw, kind, COUNT(*) AS n FROM doc_links WHERE status = 'dangling' "
+            "GROUP BY raw, kind ORDER BY n DESC LIMIT ?",
+            (lim,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            srcs = conn.execute(
+                "SELECT DISTINCT src FROM doc_links WHERE status = 'dangling' AND raw = ? "
+                "ORDER BY src LIMIT 3",
+                (r["raw"],),
+            ).fetchall()
+            out.append(
+                {
+                    "target": r["raw"],
+                    "kind": r["kind"],
+                    "count": r["n"],
+                    "sample_sources": [s["src"] for s in srcs],
+                }
+            )
+        totals = conn.execute(
+            "SELECT COUNT(DISTINCT raw) AS t, COUNT(*) AS e FROM doc_links WHERE status = 'dangling'"
+        ).fetchone()
+        return json.dumps(
+            {
+                "total_targets": totals["t"],
+                "total_edges": totals["e"],
+                "dangling": out,
+            },
+            indent=2,
+        )
+    except Exception as exc:
+        return json.dumps({"error": f"athenaeum_dangling failed: {exc}"}, indent=2)
+    finally:
+        conn.close()
+
+
+@mcp.tool(
+    description="Orphan notes in the Athenaeum: markdown files nothing links to, scoped by an optional path prefix (e.g. 'Codex-Forge/distilled'). Counts first, then a sample.",
+)
+def athenaeum_orphans(prefix: str = "", limit: int = 25) -> str:
+    """List notes with zero inbound links.
+
+    Args:
+        prefix: Only consider notes whose path starts with this prefix
+                (e.g. "Codex-Pantheon/distilled"). Empty = whole Athenaeum.
+        limit: Max orphan paths returned (1-100). Default: 25.
+
+    Returns:
+        JSON: {prefix, total_files, linked_files, orphan_count, orphans: [...]}
+    """
+    conn, err = _athenaeum_links_conn()
+    if err:
+        return json.dumps(err, indent=2)
+    lim = max(1, min(int(limit or 25), 100))
+    pref = _norm_athenaeum_path(prefix) if prefix else ""
+    if pref.endswith(".md"):
+        pref = pref[:-3]
+    like = f"{pref}%" if pref else "%"
+
+    try:
+        total = conn.execute(
+            "SELECT COUNT(*) AS n FROM doc_link_files WHERE src LIKE ?", (like,)
+        ).fetchone()["n"]
+        linked = conn.execute(
+            "SELECT COUNT(DISTINCT src) AS n FROM doc_links "
+            "WHERE status IN ('resolved', 'ambiguous') AND src IN "
+            "(SELECT src FROM doc_link_files WHERE src LIKE ?)",
+            (like,),
+        ).fetchone()["n"]
+        orphan_rows = conn.execute(
+            "SELECT f.src FROM doc_link_files f "
+            "WHERE f.src LIKE ? AND NOT EXISTS ("
+            "  SELECT 1 FROM doc_links d "
+            "  WHERE d.dst = f.src AND d.status IN ('resolved','ambiguous')"
+            ") ORDER BY f.src LIMIT ?",
+            (like, lim),
+        ).fetchall()
+        orphan_count = conn.execute(
+            "SELECT COUNT(*) AS n FROM doc_link_files f "
+            "WHERE f.src LIKE ? AND NOT EXISTS ("
+            "  SELECT 1 FROM doc_links d "
+            "  WHERE d.dst = f.src AND d.status IN ('resolved','ambiguous')"
+            ")",
+            (like,),
+        ).fetchone()["n"]
+        return json.dumps(
+            {
+                "prefix": pref or "(whole athenaeum)",
+                "total_files": total,
+                "linked_files": linked,
+                "orphan_count": orphan_count,
+                "orphans": [r["src"] for r in orphan_rows],
+            },
+            indent=2,
+        )
+    except Exception as exc:
+        return json.dumps({"error": f"athenaeum_orphans failed: {exc}"}, indent=2)
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # Tool: messaging_send
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -1171,7 +1485,7 @@ def god_list() -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 
 @mcp.tool(
-    description="Fused search across all Ichor memory backends. Default lanes when backends='': fts5 (keyword) + graph (typed relationships) + reference (L2) + warm (warm entities) + claims (ichor_claims life facts: status confirmed/hypothesis, zone business/personal/projects/tangent, evidence rows; hits carry id claim:<n>, claim_status, zone). vector/events are opt-in. Returns ranked results with fused relevance scores plus Phase-3 coverage observability: 'returned' (post-dedup, post-cap result count), 'total_matching' (aggregate candidate count across all backends; None if any backend can't count), 'coverage_pct', 'coverage_confidence' (known|partial|unknown), and a 'by_backend' breakdown (per-backend returned/total_matching/coverage_pct/confidence). Unknown coverage is explicit — never silently treated as 100%. Phase 4: every result includes a `rank_reasons` list (e.g. ['hydrated_vector', 'boost_decision_correction']); vector hits are hydrated from cold_events in one batch SQL; an unhydrated vector hit cannot rank #1 when better evidence exists. Weights: fts5=0.09, graph=0.73, reference=0.10, claims=0.30 (extra-weights lane), warm=0.35 (extra-weights lane); vector/events retained for opt-in. Spec: ~/pantheon/plans/ichor-athenaeum-god-aware-retrieval-build-spec-v1.md §Phase 3 + §Phase 4. ⚠️ SYSTEM RULE: When Ichor returns both a distilled document and a raw session for the same topic, the distilled document is always ranked higher by design. Use the distilled doc as your primary context — it's the canonical LLM-optimized summary. Only fall back to the raw session if you need more detail than the distilled version provides. Part of the Memory Trait Contract."
+    description="Fused search across all Ichor memory backends. Default lanes when backends='': fts5 (keyword) + graph (typed relationships) + reference (L2) + warm (warm entities) + claims (ichor_claims life facts: status confirmed/hypothesis, zone business/personal/projects/tangent, evidence rows; hits carry id claim:<n>, claim_status, zone) + athenaeum (Athenaeum note corpus: 6,700 notes via athenaeum_docs_fts, scored by bm25 plus a log-scaled link-degree boost; hits carry id athenaeum:<path>, codex, links_in, links_out — the document layer of the memory stack, graph expanded by athenaeum_links/athenaeum_backlinks). vector/events are opt-in. Returns ranked results with fused relevance scores plus Phase-3 coverage observability: 'returned' (post-dedup, post-cap result count), 'total_matching' (aggregate candidate count across all backends; None if any backend can't count), 'coverage_pct', 'coverage_confidence' (known|partial|unknown), and a 'by_backend' breakdown (per-backend returned/total_matching/coverage_pct/confidence). Unknown coverage is explicit — never silently treated as 100%. Phase 4: every result includes a `rank_reasons` list (e.g. ['hydrated_vector', 'boost_decision_correction']); vector hits are hydrated from cold_events in one batch SQL; an unhydrated vector hit cannot rank #1 when better evidence exists. Weights: fts5=0.09, graph=0.73, reference=0.10, claims=0.30 (extra-weights lane), warm=0.35 (extra-weights lane), athenaeum=0.60 (extra-weights lane, measured); vector/events retained for opt-in. Spec: ~/pantheon/plans/ichor-athenaeum-god-aware-retrieval-build-spec-v1.md §Phase 3 + §Phase 4. ⚠️ SYSTEM RULE: When Ichor returns both a distilled document and a raw session for the same topic, the distilled document is always ranked higher by design. Use the distilled doc as your primary context — it's the canonical LLM-optimized summary. Only fall back to the raw session if you need more detail than the distilled version provides. Part of the Memory Trait Contract."
 )
 def ichor_retrieve(
     query: str,

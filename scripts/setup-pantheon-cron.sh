@@ -78,6 +78,8 @@ for i in $(seq 0 $((job_count - 1))); do
   script=$(python3 -c "import json; m=json.load(open('$MANIFEST')); print(m['hermes_cron_jobs'][$i].get('script', ''))")
   skills_json=$(python3 -c "import json; m=json.load(open('$MANIFEST')); print(json.dumps(m['hermes_cron_jobs'][$i].get('skills', [])))")
   workdir=$(python3 -c "import json; m=json.load(open('$MANIFEST')); print(m['hermes_cron_jobs'][$i].get('workdir', ''))")
+  no_agent=$(python3 -c "import json; m=json.load(open('$MANIFEST')); print('1' if m['hermes_cron_jobs'][$i].get('no_agent') else '')")
+  timezone=$(python3 -c "import json; m=json.load(open('$MANIFEST')); print(m['hermes_cron_jobs'][$i].get('timezone', ''))")
 
   info "Processing cron job: ${name}"
 
@@ -115,6 +117,16 @@ for i in $(seq 0 $((job_count - 1))); do
   # Workdir (--workdir)
   if [ -n "$workdir" ]; then
     CMD+=(--workdir "$workdir")
+  fi
+
+  # Script-only watchdog (--no-agent) — no LLM, stdout delivered verbatim
+  if [ -n "$no_agent" ]; then
+    CMD+=(--no-agent)
+  fi
+
+  # Timezone (--timezone) — cron expression read in this zone, not the profile's
+  if [ -n "$timezone" ]; then
+    CMD+=(--timezone "$timezone")
   fi
 
   # Skills (--skill) — repeatable

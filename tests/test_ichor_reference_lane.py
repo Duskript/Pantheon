@@ -232,18 +232,31 @@ class TestReferenceRegistration(unittest.TestCase):
         self.assertNotIn("reference", scorer._backends)
 
     def test_lane_stays_out_of_the_default_backend_list(self):
-        # Registered and measurable, but not queried by legacy calls: the
-        # default 4-lane list is part of the shipped contract, and adding a
-        # lane to it is a behaviour change that has to be measured first.
+        # Registered and measurable, and part of the shipped default lane set:
+        # the default lane list is a contract. Pin the CONTRACT — the curated
+        # lanes are in, the two lanes that measured zero recall are out —
+        # instead of one exact literal, so adding a lane (claims, athenaeum)
+        # does not fail the gate while dropping one of these does.
+        #
+        # History: the literal assertion here was `["fts5","graph","reference",
+        # "warm"]` and had already gone stale when the `claims` lane joined the
+        # default set — the suite was red for a lane that shipped. A contract
+        # assertion cannot rot that way.
         import inspect
+        import re as _re
 
         import lib.ichor_hybrid as hybrid
 
         source = inspect.getsource(hybrid.HybridScorer.retrieve)
-        self.assertIn('backends = ["fts5", "graph", "reference", "warm"]', source)
+        m = _re.search(r"backends = \[([^\]]*)\]", source)
+        self.assertIsNotNone(m, "default backend list not found in retrieve()")
+        lanes = [s.strip().strip("\"'") for s in m.group(1).split(",") if s.strip()]
+        for must in ("fts5", "graph", "reference", "warm"):
+            self.assertIn(must, lanes)
         # The two lanes that measured zero recall for ~3 s/query are opt-in now,
         # not silently re-added to the hot path.
-        self.assertNotIn('backends = ["fts5", "vector", "graph", "events"]', source)
+        for opt_in in ("vector", "events"):
+            self.assertNotIn(opt_in, lanes)
 
 
 if __name__ == "__main__":

@@ -219,6 +219,23 @@ _EXTRA_BACKEND_WEIGHTS = {
     # Truth-ladder claims lane (Ichor Life P1): confirmed facts about Konan's
     # life/business/people. Opt-in weights dict so the C2 WEIGHTS pin stays intact.
     "claims": 0.30,
+    # Athenaeum note corpus lane (2026-12-26): the 6,700-note document layer of
+    # the memory stack (athenaeum_docs + athenaeum_docs_fts). Lives here for the
+    # same reason the other extra lanes do — the C2 drift gate pins WEIGHTS keys.
+    #
+    # Weight set by measurement, not taste:
+    #   * 70-query golden set, lanes + athenaeum: recall identical to baseline at
+    #     0.40 (hit@1 0.8429, hit@5 0.900, MRR 0.869; linked MRR 0.6936).
+    #   * that set has NO note-shaped queries, so `scripts/ichor_athenaeum_lane_probe.py`
+    #     covers the blind spot with 10 queries whose answer is a specific note:
+    #     top-5 hits baseline 0/10 · 0.40 -> 1/10 · 0.60 -> 2/10 · 0.80 -> 3/10
+    #     · 1.00 -> 4/10.
+    #   * 0.60 is where both sets agree: golden hit@1 0.843 / MRR 0.872 (baseline
+    #     0.8429 / 0.869), hit@5 0.900 -> 0.914, linked lanes unchanged, latency
+    #     unchanged. 0.80 is NOT safe: hit@1 collapses 0.843 -> 0.114 and linked
+    #     hit@1 0.600 -> 0.000, because the lane's normalised top row then
+    #     outranks correct graph entities. Do not raise without re-measuring.
+    "athenaeum": 0.60,
 }
 
 
@@ -1414,6 +1431,144 @@ class L2ReferenceBackend:
             return False
 
 
+class AthenaeumDocsBackend:
+    """Athenaeum note-corpus lane — the document layer of the Ichor memory stack.
+
+    `reference` carries the ~30 Codex INDEX.md maps (curated, tiny). This lane
+    carries the ~6,700 notes those maps describe, indexed by
+    `scripts/athenaeum_docs_index.py` into `athenaeum_docs` + the external-content
+    FTS5 table `athenaeum_docs_fts` (porter unicode61, same shape as
+    `ichor_events_fts`). Until this lane existed, an `ichor_retrieve` query could
+    only reach Athenaeum *maps*; the notes themselves were reachable by path
+    (`athenaeum_read`) or by link graph, never by recall.
+
+    Matching reuses `_fts_match_ladder` (cheap AND rungs first, bounded OR last),
+    then scores:
+
+        norm   = position in the bm25 ranking (best row = 1.0, last = 0.0)
+        degree = graph authority, min(1, 0.02*links_in + 0.005*links_out)
+        score  = 0.75*norm + 0.25*degree
+
+    The degree term is the link-graph layer showing up in ranking: a note that
+    other notes point at wins ties against an orphan for the same text match.
+    Degree is bounded so a hub (the root INDEX, 49 inbound links) cannot outrank
+    a genuinely better text match.
+
+    `links_in` / `links_out` come from `~/.hermes/pantheon/athenaeum-links.db`
+    via the indexer, so the two layers stay separable: the index is text, the
+    link DB is structure.
+    """
+
+    _POOL_FLOOR = 40
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        self._db = Path(db_path) if db_path is not None else _LIVE_ICHOR_DB
+
+    def _connect(self):
+        conn = sqlite3.connect(str(self._db), timeout=5)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        tags: Optional[List[str]] = None,
+        tags_match: Optional[str] = None,
+        query_timestamp: Optional[str] = None,
+        include_inactive: bool = False,
+        include_raw: bool = False,
+        include_sources: bool = False,
+    ) -> List[Dict[str, Any]]:
+        exprs = _fts_match_ladder(query)
+        if not exprs:
+            return []
+        pool = max(int(limit) * 4, self._POOL_FLOOR)
+        sql = (
+            "SELECT d.path, d.codex, d.title, d.links_in, d.links_out, "
+            "       snippet(athenaeum_docs_fts, 1, '', '', ' … ', 24) AS snip, "
+            "       bm25(athenaeum_docs_fts) AS rank "
+            "FROM athenaeum_docs_fts "
+            "JOIN athenaeum_docs d ON d.id = athenaeum_docs_fts.rowid "
+            "WHERE athenaeum_docs_fts MATCH ? "
+            "ORDER BY rank LIMIT ?"
+        )
+        try:
+            conn = self._connect()
+        except Exception as exc:
+            logger.debug("athenaeum lane connect failed: %s", exc)
+            return []
+        rows: List[Dict[str, Any]] = []
+        try:
+            for expr in exprs:
+                rows = [dict(r) for r in conn.execute(sql, (expr, pool)).fetchall()]
+                if rows:
+                    break
+        except Exception as exc:
+            logger.debug("athenaeum lane search failed: %s", exc)
+            return []
+        finally:
+            conn.close()
+
+        if not rows:
+            return []
+        # FTS5 bm25() is negative: more negative = better match, and the SQL
+        # already ordered by rank ascending (best first). Flip to a positive
+        # quality scale so normalisation reads naturally (best row -> 1.0).
+        quality = [-float(r.get("rank") or 0.0) for r in rows]
+        lo, hi = min(quality), max(quality)
+        out: List[Dict[str, Any]] = []
+        for r, q in zip(rows, quality):
+            norm = 1.0 if hi == lo else (q - lo) / (hi - lo)
+            # ## Degree term
+            # Log-scaled, because real link degrees are small: most notes sit at
+            # 0-3 inbound links, a hub like the root INDEX at ~49. A linear
+            # 0.02/link coefficient left every normal note at ~0.02 (effectively
+            # no signal); log1p puts 1-2 links at ~0.25-0.37 and saturates only
+            # at hub scale, so a hub cannot outrank a genuinely better match.
+            _deg = (r.get("links_in") or 0) + 0.5 * (r.get("links_out") or 0)
+            degree = min(1.0, math.log1p(_deg) / 3.0)
+            score = round(min(1.0, 0.75 * norm + 0.25 * degree), 4)
+            item: Dict[str, Any] = {
+                "id": f"athenaeum:{r['path']}",
+                "backend": "athenaeum",
+                "type": "athenaeum_note",
+                "title": str(r.get("title") or "")[:200],
+                "snippet": str(r.get("snip") or "")[:300],
+                "score": score,
+                "source": r["path"],
+                "created_at": "",
+                "codex": r.get("codex") or "",
+                "links_in": int(r.get("links_in") or 0),
+                "links_out": int(r.get("links_out") or 0),
+                "rank_reasons": ["athenaeum_fts"],
+            }
+            if include_raw:
+                item["raw_text"] = str(r.get("snip") or "")
+            out.append(item)
+
+        # ## Order and cap
+        # bm25() ties are common (identical bodies), and a tie is exactly where
+        # the degree term decides, so the SQL order is not the final order:
+        # sort on the composed score. The SQL pool is `limit * 4` (floor 40) so
+        # the degree term has room to reorder; the caller's limit is applied
+        # here, after ranking, never by SQL LIMIT. Path breaks exact ties so
+        # result_ids in the retrieval log stay reproducible.
+        out.sort(key=lambda it: (-it["score"], it["source"]))
+        return out[: max(1, int(limit))]
+
+    def health(self) -> bool:
+        try:
+            conn = self._connect()
+            try:
+                conn.execute("SELECT 1 FROM athenaeum_docs LIMIT 1")
+                return True
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
+
 class WarmEntitiesBackend:
     """Warm-tier entity lookup over `warm_entities` — the tier that never existed.
 
@@ -1904,6 +2059,22 @@ class HybridScorer:
             logger.debug("L2ReferenceBackend not available: %s", exc)
             self._reference = None
 
+        # Athenaeum note corpus lane (2026-12-26): the document layer of the
+        # memory stack. `reference` holds the ~30 Codex INDEX maps; this lane
+        # holds the ~6,700 notes those maps point at, from athenaeum_docs +
+        # athenaeum_docs_fts (see scripts/athenaeum_docs_index.py). Registered
+        # and measurable; whether it joins the default lane list is decided by
+        # the labeled harness, same rule as reference/warm. Env flag allows
+        # rollback without a service restart.
+        self._athenaeum = None
+        try:
+            if os.environ.get("ICHOR_ATHENAEUM_ENABLED", "true").strip().lower() != "false":
+                self._athenaeum = AthenaeumDocsBackend()
+                self._backends["athenaeum"] = self._athenaeum
+        except Exception as exc:
+            logger.debug("AthenaeumDocsBackend not available: %s", exc)
+            self._athenaeum = None
+
         # Warm-tier entity lookup (the never-written "WARM entity lookup" the
         # provider's T2 docstring has referenced since P4a). Registered and
         # measurable; stays out of the default lane list until the harness shows
@@ -2066,7 +2237,12 @@ class HybridScorer:
             # neither graph edges nor events, so that metric is structurally blind
             # to this lane — its own profile is the evidence (70/70 queries return
             # curated rows, 18 ms mean).
-            backends = ["fts5", "graph", "reference", "warm", "claims"]
+            # `athenaeum` (2026-12-26): the note corpus lane. Added on
+            # measurement — 70-query golden set at weight 0.60: hit@1 0.843,
+            # MRR 0.872, hit@5 0.900 -> 0.914, linked lanes flat, latency flat;
+            # the note-shaped probe goes 0/10 -> 2/10. Weight 0.80 collapses
+            # hit@1 to 0.114, so the lane is safe at 0.60 and dangerous above.
+            backends = ["fts5", "graph", "reference", "warm", "claims", "athenaeum"]
         elif isinstance(backends, str):
             # Legacy callers may pass a comma-separated string.
             backends = [b.strip() for b in backends.split(",") if b.strip()]

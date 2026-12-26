@@ -492,6 +492,88 @@ phase_9_hephaestus_skills() {
     phase_done 9
 }
 
+# ─── Phase 9b: Athenaeum pipeline scripts ────────────────────────────────
+phase_9b_athenaeum_scripts() {
+    log "Phase 9b: install Athenaeum pipeline scripts"
+    local src="$PANTHEON_HOME/athenaeum/scripts"
+    local dst="$ATHENAEUM_HOME/scripts"
+    if [[ ! -d "$src" ]]; then
+        warn "  repo athenaeum/scripts missing; skipping"
+        phase_done 9b
+        return 0
+    fi
+    mkdir -p "$ATHENAEUM_HOME" "$dst"
+    local installed=0 kept=0
+    for f in "$src"/*.py "$src"/*.sh; do
+        [[ -e "$f" ]] || continue
+        local name; name="$(basename "$f")"
+        if [[ -e "$dst/$name" ]]; then
+            kept=$((kept + 1))
+            continue
+        fi
+        cp "$f" "$dst/$name"
+        [[ "$name" == *.sh ]] && chmod +x "$dst/$name"
+        installed=$((installed + 1))
+    done
+    ok "  Athenaeum scripts: $installed installed, $kept already present (existing copies untouched)"
+    phase_done 9b
+}
+
+# ─── Phase 9c: base skill bundles (marketing, social, hyperframes) ───────
+phase_9c_base_skills() {
+    log "Phase 9c: link base Pantheon skill bundles into $HERMES_HOME/skills"
+    local dst="$HERMES_HOME/skills"
+    mkdir -p "$dst"
+    local bundles=(marketing-skills social-media-skills kairos-skills social-media hyperframes-skills)
+    local linked=0 total=0
+    for b in "${bundles[@]}"; do
+        total=$((total + 1))
+        local src="$PANTHEON_HOME/god-packages/shared-skills/$b"
+        if [[ ! -d "$src" ]]; then
+            warn "  bundle missing in repo: $b"
+            continue
+        fi
+        if [[ -e "$dst/$b" && ! -L "$dst/$b" ]]; then
+            warn "  $dst/$b exists and is not a symlink — leaving the user copy alone"
+            continue
+        fi
+        ln -sfn "$src" "$dst/$b"
+        linked=$((linked + 1))
+    done
+    ok "  base skill bundles linked: $linked/$total"
+    phase_done 9c
+}
+
+# ─── Phase 9d: cron manifest scripts -> $HERMES_HOME/scripts ─────────────
+phase_9d_cron_scripts() {
+    log "Phase 9d: install cron manifest scripts into $HERMES_HOME/scripts"
+    local manifest="$PANTHEON_HOME/scripts/pantheon-cron-manifest.json"
+    local dst="$HERMES_HOME/scripts"
+    if [[ ! -f "$manifest" ]]; then
+        warn "  cron manifest missing; skipping"
+        phase_done 9d
+        return 0
+    fi
+    mkdir -p "$dst"
+    local installed=0 kept=0 missing=0
+    while IFS= read -r s; do
+        [[ -z "$s" ]] && continue
+        local src="$PANTHEON_HOME/scripts/$s"
+        if [[ ! -f "$src" ]]; then
+            missing=$((missing + 1))
+            continue
+        fi
+        if [[ -e "$dst/$s" ]]; then
+            kept=$((kept + 1))
+            continue
+        fi
+        cp "$src" "$dst/$s"
+        installed=$((installed + 1))
+    done < <(python3 -c "import json; m=json.load(open('$manifest')); print(chr(10).join(j.get('script','') for j in m['hermes_cron_jobs'] if j.get('script')))" 2>/dev/null)
+    ok "  cron scripts: $installed installed, $kept already present, $missing not in repo"
+    phase_done 9d
+}
+
 # ─── Phase 8b: client roster (--client only) ──────────────────────────────
 phase_8b_client_roster() {
     if [[ "$CLIENT_MODE" != true ]]; then
@@ -804,6 +886,9 @@ main() {
     should_run_phase 8b && phase_8b_client_roster
     should_run_phase 8c && phase_8c_conductor
     should_run_phase 9 && phase_9_hephaestus_skills
+    should_run_phase 9b && phase_9b_athenaeum_scripts
+    should_run_phase 9c && phase_9c_base_skills
+    should_run_phase 9d && phase_9d_cron_scripts
     should_run_phase 10 && phase_10_services
     should_run_phase 11 && phase_11_cron
     should_run_phase 12 && phase_12_olympus_ui
