@@ -271,8 +271,8 @@ Erica is the brand. Write as her, first person, to one traveler.
 ## 10. What good looks like
 
 - **Home page** — the reference implementation: ivory ground, one rose band (Group travel), one ink band (newsletter/free guide contexts), sticky ivory header with the mark at 120 px and "Plan my trip" as the only solid button.
-- **Guides index** (`/guides/`) — same shell, same type, cards on ivory, the newest guide pinned with the rose border. *(Its footer is currently a short variant — see `DESIGN.md` §11.)*
-- **Guide article** (`/guides/paris-travel-insurance/`) — **currently the exception.** It keeps the header and footer but its body runs a second design system (dark photo backdrop, green `#14432f`, Lato that never loads, 20px cards). `DESIGN.md` §11 lists the exact remediation. Do not copy it.
+- **Guides index** (`/guides/`) — same shell, same type, cards on ivory, the newest guide pinned with the rose border, full three-column footer (rebuilt on the canonical shell 2026-12-25).
+- **Guide article** (`/guides/paris-travel-insurance/`) — the reference implementation for article pages since 2026-12-25 (rebuilt on the canonical shell: Fraunces/Public Sans, ivory ground, rose accent, `.art-panel` cards, the site's own five-field inquiry form). It used to run a second design system; `DESIGN.md` §11 records the remediation.
 - **Utility pages** (`thanks.html`) — quiet, centred, noindex, an immediate way back.
 
 ---

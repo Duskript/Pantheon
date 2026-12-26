@@ -361,7 +361,9 @@ Only two shadows exist: `--shadow` (cards, stamps, small panels) and `--shadow-l
 
 **Don't**
 - Don't design a new header, footer or wordmark treatment — a floating brand pill reads as a different website.
-- Don't introduce a second accent, a dark hero, or a second typeface.
+- Don't introduce a second accent or a second typeface, and don't set copy straight onto a dark or
+  photographic ground — a guide's photographic backdrop (§11, guide variant) is the one exception,
+  and it only works because every word still sits in a white `.art-panel`.
 - Don't ship a page without the mobile nav script; the Menu button does nothing without it.
 - Don't use `mailto:` form actions; forms post JSON to `/api/contact`.
 - Don't use AI-generated destination imagery, or a stock photo without its credit line.
@@ -468,6 +470,35 @@ The three columns, the compliance line and the photo credit lines are mandatory.
 | **C · Article** | `/guides/<slug>/` | eyebrow + h1 + lede → prose/content sections, max 760px → inline CTA to the inquiry → full footer |
 | **D · Utility** | `/thanks.html` | centred message, `meta robots noindex`, one link back — no header nav |
 
+### Guide variant — the photographic backdrop (archetype C, feature presentation)
+
+**Guides may look like a film, not a brochure.** A guide article can carry a fixed, full-bleed
+photographic backdrop that crossfades between scenes as the reader scrolls — while the shell
+and the boxes stay canonical:
+
+- **Markup:** `<div class="backdrop" aria-hidden="true">` immediately after `<body>`, holding one
+  `<div class="layer">` per scene. The first layer carries a real `src` and `class="layer active"`;
+  every other layer carries only `data-src` so nothing loads until it is needed.
+- **Sections opt into a scene** with `data-bg="N"` on each `<section>` (hero is `0`, then one per
+  section in order). The script picks the last section whose top has crossed the viewport midline,
+  loads that layer plus the next one, and toggles `.active` — a 1.15s opacity crossfade with a
+  slow 1.02 → 1.08 scale drift on the active image. `prefers-reduced-motion` pins layer 0.
+- **Scrim, not colour:** the whole stack is darkened with the ink tint only —
+  `linear-gradient(180deg, rgba(26,23,20,.62) … rgba(26,23,20,.60))` plus a radial vignette. No
+  second hue, no green/black tint.
+- **The boxes stay boxes.** Section backgrounds go transparent on the backdrop (`.art-sec.sand`
+  → transparent), every block of copy sits in a white `.art-panel`, and the hero copy is a panel
+  too. Nothing is ever placed directly on the photograph.
+- **The shell stays on top:** `header.site` (z-index 100, ivory) and `footer.site`
+  (z-index 2, ivory) — a guide's header and footer look exactly like the homepage's.
+- **Room to breathe:** sections move to `min-height: 86svh`, hero `88svh`, and
+  `@media print{.backdrop{display:none}}`.
+- **Assets:** `/assets/img/guides/<slug>/scene-NN.jpg`, ≤1600 px wide, q70 progressive. Put the
+  list in `content/guides.json` as `"backdrop": [...]`; `tools/build_guides.py` emits the
+  markup, CSS and script.
+- **Home, index and utility pages do not use the backdrop.** Type, palette, components, voice
+  and the five-field form are unchanged: this is a presentation variant, not a second system.
+
 **B and C must not build a second design system.** Content for an article is one of: a `.card`-style panel on ivory/sand, a plain prose column (`.narrow`), a table with `--line` rules and tabular numerals, or an accordion (`<details>`). Numbers and comparisons are the house style — plain figures, a source line under them, "figures are examples, not a quote".
 
 ### Known drift — live pages that do not match this standard
@@ -476,8 +507,8 @@ Approve and fix in this order. Do **not** copy any of these patterns into new wo
 
 | Page | Drift | Fix |
 |---|---|---|
-| `/guides/paris-travel-insurance/` | Body runs a **second system**: green accent `#14432f` / `#1d5c41`, wine `#7c2d3a`, `Lato` (declared, never loaded → system fallback), 20px cards, 800-weight headings, a full-bleed dark photo backdrop with white text, 92svh "scenes", 16.5px body, max-width 1120px, `.btn-accent`/glass buttons, `mailto:` form, "Download this page" print button | Rebuild the body on §4/§5: Fraunces + Public Sans, ivory/sand ground, ink headings at 400, `--rose-600` for the single accent, 12–16px cards, `--shadow`, prose in `.narrow`, keep the tables/FAQ/stats (they're good) restyled to tokens, form → `/api/contact` with the inquiry field vocabulary. Header and footer are already correct — leave them byte-identical |
-| `/guides/` | **Short footer** (single row: compliance + back link) instead of the three-column footer; header/footer CSS is a local copy with max-width 1100px | Swap in the canonical footer + `--maxw: 1200px` shell from §10; card grid can stay 2-col |
+| `/guides/paris-travel-insurance/` | **FIXED 2026-12-25.** Body ran a second system: green `#14432f` / `#1d5c41`, wine `#7c2d3a`, `Lato` (declared, never loaded), 20px cards, dark full-bleed photo backdrop, `mailto:` form, 3.5 MB inline base64 images. | Rebuilt by `tools/build_guides.py` from `src/guides/paris-travel-insurance.body.html` on the canonical shell: Fraunces + Public Sans, ivory/sand, ink headings at 400, rose-600 as the only accent, `.art-panel` cards, canonical `#inqForm` → `/api/contact`, hero photo as a `/assets` file. Page 3.5 MB → 35 KB. Checker: PASS (29 checks). |
+| `/guides/` | **FIXED 2026-12-25.** Short footer (compliance + back link only), local header copy, `--maxw: 1100px`, linked the legacy `/assets/css-fonts.css` (Playfair + Source Sans). | Now built by `tools/build_guides.py` on the same shell: canonical three-column footer, 1200px wrap, no legacy stylesheet, cards on [`--white`] with 14px radius. Checker: PASS (27 checks). |
 | `thanks.html` | Legacy `/assets/css/site.css` stylesheet, no header/footer, own class names (`.contact-title`, `.contact-rule`) | Either accept as the archetype-D utility page (noindex, quiet) and restyle to tokens, or bring it onto the shell |
 | Homepage `<style>` | Dead CSS carried from earlier builds: `.news`, `.filters`, `.chip`, `.guides`, `.art-*` placeholder gradients, `.art-*` / `.hero-art` | Leave until the next template edit, then delete — do not reuse them as if they were live components |
 | Server `/assets/fonts/` | `PlayfairDisplay-*`, `SourceSans3-*`, `Montserrat-*` and `/assets/css-fonts.css` ship but are unused by the canonical system | Remove from the next deploy |
@@ -514,3 +545,15 @@ Exit 0 = PASS, exit 1 = FAIL with the failed checks listed. The checker asserts:
 3. Every number on the page has a source or an honesty line.
 4. The footer's compliance line and contact block are present and correct.
 5. `tools/check_page_cohesion.py` on the live URL after deploy — 200, right `<title>`, checker PASS.
+
+### Where this standard lives, and who enforces it
+
+| Layer | Where | What it does |
+|---|---|---|
+| The standard | `~/athenaeum/Codex-Samantha/brand/DESIGN.md` (this file) + `brand-book.md` / `.pdf` beside it, on the Travel Gems box | the contract every page and document is built from |
+| The skill | Samantha's `travelgem-site-publishing` skill — `SKILL.md` "Design standard", `templates/site-page-shell.html`, `references/site-shell.md`, `scripts/check_page_cohesion.py` + `scripts/site-spec.json` | how a page gets built and the gate that proves it |
+| The publisher | `travelgem-demo publish` runs the checker on the source file and **refuses to install a page that fails** | no non-cohesive page reaches `/demo/<slug>/` |
+| The rule in the god | SOUL "Brand & Website — Every Page Matches the Site, End to End" + persona rule 8 + the anti-pattern bullet | applies to every page, guide, demo itinerary, proposal or PDF, not only the website |
+| Documents | `trip-quote-economics/templates/proposal.html` rebuilt on the brand book (ivory, Fraunces + Public Sans, rose accent, logo on ivory, affiliate line in the page footer) | proposals carry the same brand as the site |
+
+When the live homepage changes, refresh `DESIGN.md`, the shell template and `site-spec.json` together — the checker's palette whitelist is generated from the homepage CSS.

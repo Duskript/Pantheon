@@ -56,12 +56,21 @@ def strip_binary_payloads(html: str) -> str:
 
 
 def detect_type(html: str, target: str) -> str:
+    """Infer the archetype from the robots meta and the route shape.
+
+    A local file path ends in .../index.html, so strip that first — otherwise every
+    local build looks like an article.
+    """
     if re.search(r'name="robots"[^>]*noindex', html):
         return "utility"
     path = target.split("?")[0].rstrip("/")
+    if path.endswith("/index.html") or path == "index.html":
+        path = path[: -len("index.html")].rstrip("/")
     if re.search(r"/guides/[^/]+$", path):
         return "article"
     if path.endswith("/guides") or "/guides/" in path:
+        return "index"
+    if "/demo/" in path or path.endswith("/demo"):
         return "index"
     return "home"
 
@@ -96,7 +105,10 @@ def check(target: str, forced_type: str) -> int:
     fails, warns, passes = [], [], []
     is_utility = page_type == "utility"
     is_index = page_type == "index"
-    root_relative = page_type != "home" or target.endswith("index.html")
+    # root-relative asset + anchor paths are required on every sub-route; the site
+    # root (the homepage, whether fetched as / or read from the web root) keeps its
+    # original relative paths.
+    root_relative = page_type != "home"
 
     def ok(name: str, cond: bool, detail: str = "", warn_only: bool = False) -> None:
         if cond:
